@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.5.3"
+__version__ = "0.5.4"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -47,7 +47,9 @@ class DeepReplyAIPlugin(BasePlugin):
         self._history = self._load_history()
         self.add_hook("TL_updateNewMessage")
         self.add_hook("TL_updateShortMessage")
+        self.add_hook("TL_updateShort")
         self.add_hook("TL_updates")
+        self.add_hook("TL_updatesCombined")
         self.add_menu_item(MenuItemData(
             menu_type=MenuItemType.CHAT_ACTION_MENU,
             text="DeepReply: диагностика ID чата",
@@ -72,7 +74,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.5.1 loaded; update and updates-container hooks registered")
+        self.logger.info("DeepReply AI 0.5.4 loaded; direct and combined update hooks registered")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -169,7 +171,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.5.3"),
+            Text(text="Версия плагина: 0.5.4"),
         ]
 
     # ---------- Local data ----------
@@ -567,6 +569,12 @@ class DeepReplyAIPlugin(BasePlugin):
             self.logger.exception("DeepReply: could not store reply status")
 
     def on_update_hook(self, update_name: str, account: int, update: Any) -> HookResult:
+        if update_name == "TL_updateShort":
+            nested = getattr(update, "update", None)
+            if nested is not None:
+                return self.on_update_hook("TL_updateShortMessage", account, nested)
+            self._set_reply_status("Получен короткий пакет, но внутри нет update.")
+            return HookResult()
         if update_name not in ("TL_updateNewMessage", "TL_updateShortMessage") or not self.get_setting("enabled", False):
             return HookResult()
         try:
@@ -647,44 +655,76 @@ class DeepReplyAIPlugin(BasePlugin):
             self.logger.exception("DeepReply: failed to process incoming update")
         return HookResult()
 
+    def _updates_entries(self, items):
+        """Convert Python and Java update collections to a Python list."""
+        try:
+            count = int(items.size())
+            return [items.get(i) for i in range(count)]
+        except Exception:
+            pass
+        try:
+            return [items[i] for i in range(len(items))]
+        except Exception:
+            pass
+        try:
+            iterator = items.iterator()
+            result = []
+            while iterator.hasNext():
+                result.append(iterator.next())
+            return result
+        except Exception:
+            return []
+
     def on_updates_hook(self, container_name: str, account: int, updates: Any) -> HookResult:
-        """Fallback: inspect the complete Telegram updates container."""
-        if container_name != "TL_updates" or not self.get_setting("enabled", False):
+        """Fallback for regular, combined and wrapped short Telegram update containers."""
+        if container_name not in ("TL_updates", "TL_updatesCombined", "TL_updateShort") or not self.get_setting("enabled", False):
             return HookResult()
         try:
             items = getattr(updates, "updates", None)
-            if items is None:
-                self._set_reply_status("Пакет TL_updates получен, но список updates не найден.")
-                self.logger.info("DeepReply: TL_updates has no updates field")
-                return HookResult()
-
-            # Java collections exposed by Chaquopy are not always Python-iterable.
-            try:
-                count = int(items.size())
-                entries = [items.get(i) for i in range(count)]
-            except Exception:
-                try:
-                    count = len(items)
-                    entries = [items[i] for i in range(count)]
-                except Exception:
-                    iterator = items.iterator()
-                    entries = []
-                    while iterator.hasNext():
-                        entries.append(iterator.next())
+            if items is not None:
+                entries = self._updates_entries(items)
+            else:
+                nested = getattr(updates, "update", None)
+                entries = [nested] if nested is not None else []
 
             processed = 0
             for item in entries:
-                if getattr(item, "message", None) is not None:
-                    processed += 1
-                    self.on_update_hook("TL_updateNewMessage", account, item)
+                if item is None:
+                    continue
+                candidates = [item]
+                nested = getattr(item, "update", None)
+                if nested is not None:
+                    candidates.append(nested)
+
+                for candidate in candidates:
+                    body = getattr(candidate, "message", None)
+                    user_id = getattr(candidate, "user_id", None)
+                    class_name = type(candidate).__name__
+                    is_short = (
+                        "ShortMessage" in class_name
+                        or (user_id is not None and isinstance(body, str))
+                    )
+                    if is_short:
+                        self.on_update_hook("TL_updateShortMessage", account, candidate)
+                        processed += 1
+                        break
+                    if body is not None and not isinstance(body, str):
+                        self.on_update_hook("TL_updateNewMessage", account, candidate)
+                        processed += 1
+                        break
 
             if processed == 0:
-                self._set_reply_status("Пакет обновлений получен, но новых обычных сообщений в нём нет.")
+                self._set_reply_status(
+                    "Пакет обновлений получен, но в нём нет поддерживаемого входящего личного сообщения."
+                )
             else:
-                self.logger.info("DeepReply: inspected %s new-message update(s) in TL_updates", processed)
+                self.logger.info(
+                    "DeepReply: inspected %s update item(s) in %s",
+                    processed, container_name
+                )
         except Exception as exc:
             self._set_reply_status("Ошибка чтения пакета обновлений: " + type(exc).__name__)
-            self.logger.exception("DeepReply: failed to inspect updates container")
+            self.logger.exception("DeepReply: failed to inspect %s", container_name)
         return HookResult()
 
     def _ask_deepseek(self, api_key, messages, max_tokens=260):
