@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.4.7"
+__version__ = "0.4.8"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -70,7 +70,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.4.7 loaded")
+        self.logger.info("DeepReply AI 0.4.8 loaded")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -166,7 +166,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.4.7"),
+            Text(text="Версия плагина: 0.4.8"),
         ]
 
     # ---------- Local data ----------
@@ -222,6 +222,22 @@ class DeepReplyAIPlugin(BasePlugin):
         self._record("Ошибка", "-", safe[:200], "ERROR")
 
     # ---------- Menu context diagnostics ----------
+    def _context_get(self, context, key, default=None):
+        """Read a known key directly from Python dicts or Java Map wrappers."""
+        if context is None:
+            return default
+        try:
+            if isinstance(context, dict):
+                value = context.get(key, default)
+            else:
+                getter = getattr(context, "get", None)
+                if not callable(getter):
+                    return default
+                value = getter(key)
+            return default if value is None else value
+        except Exception:
+            return default
+
     def _normalize_menu_context(self, value):
         """Convert Python dicts and Java Map/HashMap objects to a safe Python dict."""
         if isinstance(value, dict):
@@ -275,15 +291,16 @@ class DeepReplyAIPlugin(BasePlugin):
 
     def _debug_menu_context(self, context):
         try:
-            ctx = self._normalize_menu_context(context)
-            keys = ",".join(sorted(map(str, ctx.keys())))[:110] or "none"
+            known = ("dialog_id", "userId", "user", "account", "context",
+                     "chat", "chatId", "chatFull", "message")
+            present = [key for key in known if self._context_get(context, key) is not None]
             peer_id, chat = self._context_chat(context)
-            chat_type = type(chat).__name__ if chat is not None else "none"
-            # Keep the entire diagnostic on one line: some settings rows clip multiline text.
             result = ("type=" + type(context).__name__ +
-                      " | keys=" + keys +
+                      " | fields=" + (",".join(present) or "none") +
+                      " | dialog_id=" + str(self._context_get(context, "dialog_id"))[:35] +
+                      " | userId=" + str(self._context_get(context, "userId"))[:35] +
                       " | id=" + str(peer_id) +
-                      " | chat=" + chat_type)
+                      " | chat=" + (type(chat).__name__ if chat is not None else "none"))
             self.set_setting("last_error", result[:230], reload_settings=True)
             self.logger.info("DeepReply menu diagnostic: %s", result[:500])
             self._show_menu_result("Диагностика записана. Открой настройки → Диагностика.", False)
@@ -295,26 +312,29 @@ class DeepReplyAIPlugin(BasePlugin):
 
     # ---------- Chat menu allowlists ----------
     def _context_chat(self, context):
-        ctx = self._normalize_menu_context(context)
-        nested_context = self._normalize_menu_context(ctx.get("context"))
-        if nested_context:
-            merged = dict(nested_context)
-            merged.update(ctx)
-            ctx = merged
-        chat = ctx.get("chat")
-        chat_full = ctx.get("chatFull") or ctx.get("chat_full")
+        nested = self._context_get(context, "context")
+        chat = self._context_get(context, "chat") or self._context_get(nested, "chat")
+        chat_full = (self._context_get(context, "chatFull") or
+                     self._context_get(context, "chat_full") or
+                     self._context_get(nested, "chatFull") or
+                     self._context_get(nested, "chat_full"))
         if chat is None and chat_full is not None:
             chat = self._read_object_value(chat_full, "chat")
         raw_id = None
-        for key in ("dialog_id", "dialogId", "chatId", "chat_id", "peer_id", "peerId", "userId", "user_id"):
-            if ctx.get(key) is not None:
-                raw_id = ctx.get(key)
+        for source in (context, nested):
+            for key in ("dialog_id", "dialogId", "chatId", "chat_id",
+                        "peer_id", "peerId", "userId", "user_id"):
+                raw_id = self._context_get(source, key)
+                if raw_id is not None:
+                    break
+            if raw_id is not None:
                 break
-        message = ctx.get("message")
+        message = self._context_get(context, "message") or self._context_get(nested, "message")
         if raw_id is None and message is not None:
             peer = self._read_object_value(message, "peer_id", "peerId")
             if peer is not None:
-                raw_id = self._read_object_value(peer, "user_id", "userId", "chat_id", "chatId", "channel_id", "channelId")
+                raw_id = self._read_object_value(peer, "user_id", "userId", "chat_id",
+                                                 "chatId", "channel_id", "channelId")
         if raw_id is None and chat is not None:
             raw_id = self._read_object_value(chat, "id", "chat_id", "chatId")
         try:
@@ -323,14 +343,14 @@ class DeepReplyAIPlugin(BasePlugin):
             peer_id = None
         if chat is None and peer_id not in (None, 0):
             try:
-                account = int(ctx.get("account", 0) or 0)
+                account = int(self._context_get(context, "account", 0) or 0)
                 controller = get_messages_controller(account)
                 if controller is not None:
                     chat = controller.getChat(abs(peer_id))
                     if chat is None:
                         chat = controller.getUser(abs(peer_id))
             except Exception:
-                self.logger.exception("DeepReply: Telegram cache lookup failed; context keys=%s", list(ctx.keys()))
+                self.logger.exception("DeepReply: Telegram cache lookup failed")
         if peer_id is None and chat is not None:
             try:
                 peer_id = int(self._read_object_value(chat, "id", "chat_id", "chatId") or 0)
@@ -349,9 +369,8 @@ class DeepReplyAIPlugin(BasePlugin):
 
     def _toggle_channel_from_menu(self, context):
         try:
-            context = self._normalize_menu_context(context)
-            self.logger.info("DeepReply channel menu clicked; context keys=%s", list(context.keys()))
             peer_id, chat = self._context_chat(context)
+            self.logger.info("DeepReply channel menu clicked; peer_id=%s", peer_id)
             if peer_id in (None, 0):
                 self.set_setting("last_error", "Меню вызвано, но exteraGram не передал ID чата. Ключи: " + ", ".join(map(str, context.keys()))[:120], reload_settings=True)
                 self._show_menu_result("Не удалось получить ID канала. Подробности — в журнале плагина.", True)
@@ -379,7 +398,7 @@ class DeepReplyAIPlugin(BasePlugin):
                 if len(channels) >= MAX_CHANNELS:
                     self._show_menu_result("Достигнут лимит: максимум " + str(MAX_CHANNELS) + " каналов.", True)
                     return
-                channels[key] = {"title": title, "account": int(context.get("account", 0) or 0)}
+                channels[key] = {"title": title, "account": int(self._context_get(context, "account", 0) or 0)}
                 result_text = "Канал добавлен: " + title
             self._save_json_setting("allowed_channels_json", channels)
             self.set_setting("last_error", result_text, reload_settings=True)
@@ -393,9 +412,8 @@ class DeepReplyAIPlugin(BasePlugin):
 
     def _toggle_chat_from_menu(self, context):
         try:
-            context = self._normalize_menu_context(context)
-            self.logger.info("DeepReply private-chat menu clicked; context keys=%s", list(context.keys()))
             peer_id, chat = self._context_chat(context)
+            self.logger.info("DeepReply private-chat menu clicked; peer_id=%s", peer_id)
             if peer_id in (None, 0):
                 self.set_setting("last_error", "Меню вызвано, но ID чата не передан.", reload_settings=True)
                 self._show_menu_result("Не удалось определить личный чат.", True)
@@ -414,7 +432,7 @@ class DeepReplyAIPlugin(BasePlugin):
                 if chat is not None:
                     title = str(self._read_object_value(chat, "first_name") or self._read_object_value(chat, "title") or "")
                 if not title:
-                    user = context.get("user") or context.get("userFull")
+                    user = self._context_get(context, "user") or self._context_get(context, "userFull")
                     title = str(self._read_object_value(user, "first_name") or self._read_object_value(user, "title") or ("Чат " + key))
                 chats[key] = title
                 result_text = "Личный чат добавлен: " + title
