@@ -380,7 +380,7 @@ class DeepReplyAIPlugin(BasePlugin):
                 peer_id = -peer_id
             channels = self._read_json_setting("allowed_channels_json", {})
             key = str(peer_id)
-            title = str(self._read_object_value(chat, "title") or "Канал" or "Канал")
+            title = str(self._read_object_value(chat, "title") or "Канал")
             if key in channels:
                 del channels[key]
                 result_text = "Канал удалён: " + title
@@ -402,7 +402,7 @@ class DeepReplyAIPlugin(BasePlugin):
 
     def _toggle_chat_from_menu(self, context):
         try:
-            context = context if isinstance(context, dict) else {}
+            context = self._normalize_menu_context(context)
             self.logger.info("DeepReply private-chat menu clicked; context keys=%s", list(context.keys()))
             peer_id, chat = self._context_chat(context)
             if peer_id in (None, 0):
