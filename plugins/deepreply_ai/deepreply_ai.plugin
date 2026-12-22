@@ -20,7 +20,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.8.1"
+__version__ = "0.8.2"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -32,7 +32,7 @@ MODEL = "gemini-3.8-flash"
 QWEN_API_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"
 QWEN_MODEL = "qwen-plus"
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = "openai/gpt-oss-120b"
+GROQ_MODEL = "openai/gpt-oss-20b"
 PROVIDERS = ["Google Gemini", "Qwen", "Groq"]
 AI_LABEL = "🤖 AI-ответ DeepReply:\n"
 MAX_INPUT_CHARS = 5000
@@ -88,7 +88,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Запускает отдельную проверку подключения",
             priority=7,
         ))
-        self.logger.info("DeepReply AI 0.8.1 loaded; Gemini, Qwen and Groq providers available")
+        self.logger.info("DeepReply AI 0.8.2 loaded; Gemini, Qwen and Groq providers available")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -193,7 +193,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить API выбранного ИИ", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка выполняет короткий запрос к выбранному провайдеру; API-ключ не записывается в журнал."),
-            Text(text="Версия плагина: 0.8.1"),
+            Text(text="Версия плагина: 0.8.2"),
         ]
 
     # ---------- Local data ----------
@@ -944,12 +944,25 @@ class DeepReplyAIPlugin(BasePlugin):
             raise RuntimeError("Groq: API вернул пустой список ответов")
         choice = choices[0] or {}
         message = choice.get("message") or {}
-        answer = str(message.get("content") or "").strip()
+        raw_content = message.get("content")
+        if isinstance(raw_content, list):
+            parts = []
+            for part in raw_content:
+                if isinstance(part, dict):
+                    value = part.get("text") or part.get("content") or ""
+                    if value:
+                        parts.append(str(value))
+                elif part:
+                    parts.append(str(part))
+            answer = "\\n".join(parts).strip()
+        else:
+            answer = str(raw_content or choice.get("text") or "").strip()
         if not answer:
             finish_reason = str(choice.get("finish_reason") or "не указан")
+            error_code = str((result.get("error") or {}).get("code") or "нет")
             if message.get("reasoning"):
-                raise RuntimeError("Groq вернул только reasoning без текста ответа (finish_reason=" + finish_reason + ")")
-            raise RuntimeError("Groq не вернул текст ответа (finish_reason=" + finish_reason + ")")
+                raise RuntimeError("Groq вернул reasoning без текста ответа (finish_reason=" + finish_reason + ", code=" + error_code + ")")
+            raise RuntimeError("Groq не вернул текст ответа (finish_reason=" + finish_reason + ", code=" + error_code + ")")
         return answer
 
     def _ask_ai(self, provider, api_key, messages, max_tokens=260):
