@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.4.2"
+__version__ = "0.4.3"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -27,7 +27,7 @@ __requirements__ = ["requests"]
 __category__ = ["integrations", "chats", "tools"]
 
 API_URL = "https://api.deepseek.com/chat/completions"
-MODEL = "deepseek-v4-flash"
+MODEL = "deepseek-flash"
 AI_LABEL = "🤖 AI-ответ DeepReply:\n"
 MAX_INPUT_CHARS = 5000
 MAX_REPLY_CHARS = 900
@@ -62,7 +62,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.4.2 loaded")
+        self.logger.info("DeepReply AI 0.4.3 loaded")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -99,7 +99,7 @@ class DeepReplyAIPlugin(BasePlugin):
         rows = [
             Header(text="АВТООТВЕТЫ"),
             Switch(key="enabled", text="Включить автоответы", default=False, subtext="Только новые входящие текстовые сообщения."),
-            Switch(key="reply_allowlist_only", text="Отвечать только в выбранных чатах", default=False, subtext="Если выключено — отвечает во всех личных чатах."),
+            Switch(key="reply_allowlist_only", text="Отвечать только в выбранных чатах", default=True, subtext="Включено: отвечает только в выбранных личных чатах."),
             Selector(key="reply_style", text="Стиль ответа", default=0, items=["Спокойный и естественный", "Дружелюбный", "С юмором, без грубости"]),
             Selector(key="reply_length", text="Длина ответа", default=0, items=["Коротко", "Средне", "Подробно"]),
             Selector(key="reply_delay", text="Задержка перед ответом", default=1, items=["0 секунд", "3 секунды", "5 секунд", "10 секунд"]),
@@ -157,7 +157,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Последний статус: " + str(self.get_setting("last_error", "Ошибок пока не записано"))),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.4.2"),
+            Text(text="Версия плагина: 0.4.3"),
         ]
 
     # ---------- Local data ----------
