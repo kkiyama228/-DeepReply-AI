@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -46,6 +46,7 @@ class DeepReplyAIPlugin(BasePlugin):
         ensure_dir_exists(self._data_dir)
         self._history = self._load_history()
         self.add_hook("TL_updateNewMessage")
+        self.add_hook("TL_updates")
         self.add_menu_item(MenuItemData(
             menu_type=MenuItemType.CHAT_ACTION_MENU,
             text="DeepReply: диагностика ID чата",
@@ -70,7 +71,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.5.0 loaded")
+        self.logger.info("DeepReply AI 0.5.1 loaded; update and updates-container hooks registered")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -167,7 +168,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.5.0"),
+            Text(text="Версия плагина: 0.5.1"),
         ]
 
     # ---------- Local data ----------
@@ -632,6 +633,32 @@ class DeepReplyAIPlugin(BasePlugin):
         except Exception as exc:
             self._set_reply_status("Ошибка обработки входящего сообщения: " + type(exc).__name__)
             self.logger.exception("DeepReply: failed to process incoming update")
+        return HookResult()
+
+    def on_updates_hook(self, container_name: str, account: int, updates: Any) -> HookResult:
+        """Fallback: inspect the complete Telegram updates container."""
+        if container_name != "TL_updates" or not self.get_setting("enabled", False):
+            return HookResult()
+        try:
+            items = getattr(updates, "updates", None)
+            if items is None:
+                self._set_reply_status("Пакет TL_updates получен, но список updates не найден.")
+                self.logger.info("DeepReply: TL_updates has no updates field")
+                return HookResult()
+
+            processed = 0
+            for item in items:
+                if getattr(item, "message", None) is not None:
+                    processed += 1
+                    self.on_update_hook("TL_updateNewMessage", account, item)
+
+            if processed == 0:
+                self._set_reply_status("Пакет обновлений получен, но новых обычных сообщений в нём нет.")
+            else:
+                self.logger.info("DeepReply: inspected %s new-message update(s) in TL_updates", processed)
+        except Exception as exc:
+            self._set_reply_status("Ошибка чтения пакета обновлений: " + type(exc).__name__)
+            self.logger.exception("DeepReply: failed to inspect updates container")
         return HookResult()
 
     def _ask_deepseek(self, api_key, messages, max_tokens=260):
