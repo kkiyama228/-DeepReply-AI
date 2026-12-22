@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "name": "DeepReply AI",
+  "description": "AI auto-replies for exteraGram private chats. Replies are clearly labeled as AI-generated.",
+  "author": "@kkiyama228",
+  "homepage": "https://github.com/kkiyama228/-DeepReply-AI",
+  "plugins": [
+    {
+      "id": "deepreply_ai",
+      "name": "DeepReply AI",
+      "description": "AI auto-replies to incoming private text messages using DeepSeek. AI replies are labeled.",
+      "author": "@kkiyama228",
+      "version": "0.2.0",
+      "icon": "exteraPlugins/1",
+      "app_version": ">=12.5.1",
+      "sdk_version": ">=1.4.5.0",
+      "requirements": "requests",
+      "category": [
+        "integrations",
+        "chats"
+      ],
+      "file": "plugins/deepreply_ai/deepreply_ai.plugin",
+      "sha256": "58b3fee2cef23526c0bc5662f17f530cbe22f9b20582c8be83b8d94405fcc120",
+      "size": 7924,
+      "updated_at": "2026-12-22T00:00:00Z"
+    }
+  ]
+}
