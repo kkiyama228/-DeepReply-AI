@@ -1,6 +1,6 @@
 # DeepReply AI
 
-Плагин для exteraGram с поддержкой Google Gemini и Qwen (Alibaba Cloud Model Studio).
+Плагин для exteraGram с поддержкой Google Gemini, Qwen и Groq.
 
 ## Версия 0.8.0
 
