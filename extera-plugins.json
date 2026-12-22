@@ -21,9 +21,9 @@
         "tools"
       ],
       "file": "plugins/deepreply_ai/deepreply_ai.plugin",
-      "sha256": "f8fb043af60e261f587c7e500bc8be35118eb9875b0142eaaf0101dd9d57125c",
-      "size": 51342,
-      "updated_at": "2026-12-22T11:25:00Z"
+      "sha256": "a910b8e29c7710f75d8b6e43788e96dcca46b688008bd456bd6a4e0d3528d78c",
+      "size": 51347,
+      "updated_at": "2026-12-22T11:35:00Z"
     }
   ]
 }

@@ -108,7 +108,7 @@ class DeepReplyAIPlugin(BasePlugin):
 
     def _connection_page(self):
         return [
-            Header(text="ПОДКЛЮЧЕНИЕ DEEPSEEK"),
+            Header(text="ПОДКЛЮЧЕНИЕ GOOGLE GEMINI"),
             Input(key="api_key", text="API-ключ Google Gemini", default="", subtext="Хранится в настройках приложения. Не отправляй ключ никому и не добавляй его в GitHub."),
             Text(text="Модель: " + MODEL),
             Text(text="Проверить подключение", icon="msg_check", on_click=self._test_api),
