@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.5.4"
+__version__ = "0.5.5"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -74,7 +74,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.5.4 loaded; direct and combined update hooks registered")
+        self.logger.info("DeepReply AI 0.5.5 loaded; direct and combined update hooks registered")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -171,7 +171,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.5.4"),
+            Text(text="Версия плагина: 0.5.5"),
         ]
 
     # ---------- Local data ----------
@@ -541,25 +541,25 @@ class DeepReplyAIPlugin(BasePlugin):
             self._show_menu_result("Проверка DeepSeek не прошла: " + detail[:120], True)
 
     def _extract_private_peer(self, message):
-        # exteraGram exposes the canonical dialog identifier on MessageObject.
-        # For a private dialog it is the positive user ID; group/channel IDs
-        # are not accepted by this private-auto-reply feature.
-        dialog_id = self._coerce_peer_id(getattr(message, "dialog_id", None))
+        # Private chats have a positive dialog_id / PeerUser.user_id.
+        dialog_id = self._coerce_peer_id(self._read_object_value(message, "dialog_id", "dialogId"))
         if dialog_id is not None and dialog_id > 0:
             return dialog_id
 
-        peer = getattr(message, "peer_id", None)
-        user_id = self._coerce_peer_id(
-            self._read_object_value(peer, "user_id", "userId")
-        )
+        peer = self._read_object_value(message, "peer_id", "peerId")
+        user_id = self._coerce_peer_id(self._read_object_value(peer, "user_id", "userId"))
         if user_id is not None and user_id > 0:
             return user_id
 
-        # Some builds expose the dialog ID only on the nested message owner.
-        owner = getattr(message, "messageOwner", None)
-        dialog_id = self._coerce_peer_id(getattr(owner, "dialog_id", None))
-        if dialog_id is not None and dialog_id > 0:
-            return dialog_id
+        owner = self._read_object_value(message, "messageOwner")
+        if owner is not None:
+            dialog_id = self._coerce_peer_id(self._read_object_value(owner, "dialog_id", "dialogId"))
+            if dialog_id is not None and dialog_id > 0:
+                return dialog_id
+            peer = self._read_object_value(owner, "peer_id", "peerId")
+            user_id = self._coerce_peer_id(self._read_object_value(peer, "user_id", "userId"))
+            if user_id is not None and user_id > 0:
+                return user_id
         return 0
 
     def _set_reply_status(self, status):
@@ -569,51 +569,65 @@ class DeepReplyAIPlugin(BasePlugin):
             self.logger.exception("DeepReply: could not store reply status")
 
     def on_update_hook(self, update_name: str, account: int, update: Any) -> HookResult:
+        # Telegram may wrap a short private message in TL_updateShort.
         if update_name == "TL_updateShort":
-            nested = getattr(update, "update", None)
+            nested = self._read_object_value(update, "update")
             if nested is not None:
-                return self.on_update_hook("TL_updateShortMessage", account, nested)
-            self._set_reply_status("Получен короткий пакет, но внутри нет update.")
+                nested_name = type(nested).__name__
+                if "ShortMessage" in nested_name or self._read_object_value(nested, "user_id", "userId") is not None:
+                    return self.on_update_hook("TL_updateShortMessage", account, nested)
+                if "NewMessage" in nested_name:
+                    return self.on_update_hook("TL_updateNewMessage", account, nested)
             return HookResult()
-        if update_name not in ("TL_updateNewMessage", "TL_updateShortMessage") or not self.get_setting("enabled", False):
+
+        if update_name not in ("TL_updateNewMessage", "TL_updateShortMessage"):
             return HookResult()
+        if not self.get_setting("enabled", False):
+            return HookResult()
+
         try:
             if update_name == "TL_updateShortMessage":
-                # Telegram may deliver a private text as a short update,
-                # which carries user_id/message directly rather than MessageObject.
                 message = update
-                peer_id = self._coerce_peer_id(getattr(update, "user_id", None)) or 0
-                body_value = getattr(update, "message", "")
-                message_id = int(getattr(update, "id", 0) or 0)
-                is_outgoing = bool(getattr(update, "out", False))
+                peer_id = self._coerce_peer_id(self._read_object_value(update, "user_id", "userId")) or 0
+                body_value = self._read_object_value(update, "message") or ""
+                message_id = self._coerce_peer_id(self._read_object_value(update, "id")) or 0
+                is_outgoing = bool(self._read_object_value(update, "out") or False)
             else:
-                message = getattr(update, "message", None)
+                message = self._read_object_value(update, "message")
                 if message is None:
-                    self._set_reply_status("Пропуск: в обновлении нет объекта message.")
                     return HookResult()
                 peer_id = self._extract_private_peer(message)
-                body_value = getattr(message, "message", "")
-                message_id = int(getattr(message, "id", 0) or 0)
-                is_outgoing = bool(getattr(message, "out", False))
+                owner = self._read_object_value(message, "messageOwner")
+                body_value = self._read_object_value(message, "message", "messageText")
+                if not body_value and owner is not None:
+                    body_value = self._read_object_value(owner, "message")
+                message_id = self._coerce_peer_id(self._read_object_value(message, "id"))
+                if not message_id and owner is not None:
+                    message_id = self._coerce_peer_id(self._read_object_value(owner, "id"))
+                message_id = message_id or 0
+                is_outgoing = bool(self._read_object_value(message, "out") or
+                                   (self._read_object_value(owner, "out") if owner is not None else False))
 
             if is_outgoing:
                 return HookResult()
             if peer_id <= 0:
-                self._set_reply_status("Входящее обновление получено, но ID личного чата не распознан.")
+                self._set_reply_status("Входящее сообщение найдено, но ID личного чата не распознан.")
+                self.logger.warning("DeepReply: incoming update has no positive private dialog id")
+                return HookResult()
+
+            body = str(body_value or "").strip()
+            if not body:
+                return HookResult()
+            if len(body) > MAX_INPUT_CHARS:
+                self._record("Пропуск", peer_id, "Сообщение длиннее допустимого лимита", "пропущено")
+                self._set_reply_status("Сообщение пропущено: превышен лимит длины.")
                 return HookResult()
 
             chats = self._read_json_setting("allowed_chats_json", {})
             allowlist_only = bool(self.get_setting("reply_allowlist_only", True))
             if allowlist_only and str(peer_id) not in chats:
-                self._set_reply_status("Сообщение получено, но этот личный чат не находится в списке разрешённых.")
-                return HookResult()
-
-            body = str(body_value or "").strip()
-            if not body:
-                self._set_reply_status("Сообщение пропущено: оно пустое или содержит только медиа.")
-                return HookResult()
-            if len(body) > MAX_INPUT_CHARS:
-                self._set_reply_status("Сообщение пропущено: превышен лимит длины.")
+                self._record("Пропуск", peer_id, "Чат не находится в списке разрешённых", "пропущено")
+                self._set_reply_status("Сообщение получено, но чат не разрешён в списке автоответов.")
                 return HookResult()
 
             seen = getattr(self, "_seen", None)
@@ -629,20 +643,24 @@ class DeepReplyAIPlugin(BasePlugin):
                     seen.clear()
                     seen.add(key)
 
+            # Save the incoming event before checking API connectivity, so the
+            # history still explains why no reply was generated.
+            self._record("Входящее", peer_id, body, "получено")
+
             api_key = str(self.get_setting("api_key", "") or "").strip()
             if not api_key:
-                self._set_reply_status("Автоответ не запущен: API-ключ DeepSeek не добавлен.")
+                self._set_reply_status("Входящее записано в историю, но API-ключ DeepSeek не добавлен.")
                 return HookResult()
 
             now = time.time()
             cooldown = self._last_reply_at.get((account, peer_id), 0)
             if now - cooldown < 10:
+                self._record("Пропуск", peer_id, "Сработала пауза между ответами", "пауза")
                 self._set_reply_status("Автоответ пропущен: действует пауза между ответами в этом чате.")
                 return HookResult()
 
             self._last_reply_at[(account, peer_id)] = now
-            self._record("Входящее", peer_id, body, "получено")
-            self._set_reply_status("Входящее сообщение принято; отправляю запрос в DeepSeek…")
+            self._set_reply_status("Входящее сообщение записано; отправляю запрос в DeepSeek…")
             delay_index = int(self.get_setting("reply_delay", 1) or 0)
             delay_seconds = [0, 3, 5, 10][max(0, min(3, delay_index))]
             run_on_queue(
@@ -676,15 +694,18 @@ class DeepReplyAIPlugin(BasePlugin):
             return []
 
     def on_updates_hook(self, container_name: str, account: int, updates: Any) -> HookResult:
-        """Fallback for regular, combined and wrapped short Telegram update containers."""
-        if container_name not in ("TL_updates", "TL_updatesCombined", "TL_updateShort") or not self.get_setting("enabled", False):
+        """Fallback parser for Telegram update containers; ignore unrelated batches quietly."""
+        if container_name not in ("TL_updates", "TL_updatesCombined", "TL_updateShort"):
             return HookResult()
+        if not self.get_setting("enabled", False):
+            return HookResult()
+
         try:
-            items = getattr(updates, "updates", None)
+            items = self._read_object_value(updates, "updates")
             if items is not None:
                 entries = self._updates_entries(items)
             else:
-                nested = getattr(updates, "update", None)
+                nested = self._read_object_value(updates, "update")
                 entries = [nested] if nested is not None else []
 
             processed = 0
@@ -692,36 +713,31 @@ class DeepReplyAIPlugin(BasePlugin):
                 if item is None:
                     continue
                 candidates = [item]
-                nested = getattr(item, "update", None)
-                if nested is not None:
+                nested = self._read_object_value(item, "update")
+                if nested is not None and nested is not item:
                     candidates.append(nested)
 
                 for candidate in candidates:
-                    body = getattr(candidate, "message", None)
-                    user_id = getattr(candidate, "user_id", None)
                     class_name = type(candidate).__name__
-                    is_short = (
-                        "ShortMessage" in class_name
-                        or (user_id is not None and isinstance(body, str))
-                    )
-                    if is_short:
+                    body = self._read_object_value(candidate, "message")
+                    user_id = self._read_object_value(candidate, "user_id", "userId")
+                    if ("ShortMessage" in class_name or
+                            (user_id is not None and isinstance(body, str))):
                         self.on_update_hook("TL_updateShortMessage", account, candidate)
                         processed += 1
                         break
-                    if body is not None and not isinstance(body, str):
+                    if ("NewMessage" in class_name or
+                            (body is not None and not isinstance(body, str))):
                         self.on_update_hook("TL_updateNewMessage", account, candidate)
                         processed += 1
                         break
 
-            if processed == 0:
-                self._set_reply_status(
-                    "Пакет обновлений получен, но в нём нет поддерживаемого входящего личного сообщения."
-                )
-            else:
-                self.logger.info(
-                    "DeepReply: inspected %s update item(s) in %s",
-                    processed, container_name
-                )
+            # Most Telegram update batches contain read receipts, typing and
+            # other non-message events. They are normal and must not overwrite
+            # the real auto-reply status or make the history look broken.
+            if processed:
+                self.logger.debug("DeepReply: inspected %s message update(s) in %s",
+                                  processed, container_name)
         except Exception as exc:
             self._set_reply_status("Ошибка чтения пакета обновлений: " + type(exc).__name__)
             self.logger.exception("DeepReply: failed to inspect %s", container_name)
