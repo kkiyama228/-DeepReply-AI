@@ -20,7 +20,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.8.2"
+__version__ = "0.8.3"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -51,11 +51,9 @@ class DeepReplyAIPlugin(BasePlugin):
         self._history_path = os.path.join(self._data_dir, "history.json")
         ensure_dir_exists(self._data_dir)
         self._history = self._load_history()
-        self.add_hook("TL_updateNewMessage")
-        self.add_hook("TL_updateShortMessage")
-        self.add_hook("TL_updateShort")
-        self.add_hook("TL_updates")
-        self.add_hook("TL_updatesCombined")
+        # SDK update names may be fully-qualified; use stable prefix matching.
+        self.add_hook("TL_update", match_substring=True)
+        self.add_hook("TL_updates", match_substring=True)
         self.add_menu_item(MenuItemData(
             menu_type=MenuItemType.CHAT_ACTION_MENU,
             text="DeepReply: диагностика ID чата",
@@ -88,7 +86,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Запускает отдельную проверку подключения",
             priority=7,
         ))
-        self.logger.info("DeepReply AI 0.8.2 loaded; Gemini, Qwen and Groq providers available")
+        self.logger.info("DeepReply AI 0.8.3 loaded; Gemini, Qwen and Groq providers available")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -168,6 +166,7 @@ class DeepReplyAIPlugin(BasePlugin):
         return rows
 
     def _history_page(self):
+        self._history = self._load_history()
         rows = [
             Header(text="ЛОКАЛЬНАЯ ИСТОРИЯ"),
             Text(text="Записываются только сообщения, которые плагин обработал, ответы ИИ и публикации. Это не полный архив всех прочитанных в Telegram сообщений."),
@@ -193,7 +192,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить API выбранного ИИ", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка выполняет короткий запрос к выбранному провайдеру; API-ключ не записывается в журнал."),
-            Text(text="Версия плагина: 0.8.2"),
+            Text(text="Версия плагина: 0.8.3"),
         ]
 
     # ---------- Local data ----------
@@ -216,13 +215,16 @@ class DeepReplyAIPlugin(BasePlugin):
 
     def _save_history(self):
         try:
+            ensure_dir_exists(self._data_dir)
             write_file(self._history_path, json.dumps(self._history[-MAX_HISTORY_ITEMS:], ensure_ascii=False))
+            return True
         except Exception:
             self.logger.exception("DeepReply: could not save local history")
+            return False
 
     def _record(self, kind, peer_id, text, status="OK"):
         if not self.get_setting("save_history", True):
-            return
+            return False
         try:
             self._history.append({
                 "time": int(time.time()),
@@ -232,9 +234,10 @@ class DeepReplyAIPlugin(BasePlugin):
                 "status": str(status)[:40],
             })
             self._history = self._history[-MAX_HISTORY_ITEMS:]
-            self._save_history()
+            return self._save_history()
         except Exception:
             self.logger.exception("DeepReply: history write failed")
+            return False
 
     def _clear_history(self, view=None):
         self._history = []
@@ -669,8 +672,9 @@ class DeepReplyAIPlugin(BasePlugin):
             self.logger.exception("DeepReply: could not store reply status")
 
     def on_update_hook(self, update_name: str, account: int, update: Any) -> HookResult:
+        update_name = str(update_name or "")
         # Telegram may wrap a short private message in TL_updateShort.
-        if update_name == "TL_updateShort":
+        if "TL_updateShort" in update_name and "TL_updateShortMessage" not in update_name:
             nested = self._read_object_value(update, "update")
             if nested is not None:
                 nested_name = type(nested).__name__
@@ -680,7 +684,7 @@ class DeepReplyAIPlugin(BasePlugin):
                     return self.on_update_hook("TL_updateNewMessage", account, nested)
             return HookResult()
 
-        if update_name not in ("TL_updateNewMessage", "TL_updateShortMessage"):
+        if not any(name in update_name for name in ("TL_updateNewMessage", "TL_updateShortMessage")):
             return HookResult()
         if not self.get_setting("enabled", False):
             return HookResult()
@@ -745,12 +749,13 @@ class DeepReplyAIPlugin(BasePlugin):
 
             # Save the incoming event before checking API connectivity, so the
             # history still explains why no reply was generated.
-            self._record("Входящее", peer_id, body, "получено")
+            history_saved = self._record("Входящее", peer_id, body, "получено")
 
             provider, api_key = self._get_provider_credentials()
             label = self._provider_label(provider)
             if not api_key:
-                self._set_reply_status("Входящее записано в историю, но API-ключ " + label + " не добавлен.")
+                prefix = "Входящее записано в историю" if history_saved else "Входящее получено, но история не сохранена"
+                self._set_reply_status(prefix + "; API-ключ " + label + " не добавлен.")
                 return HookResult()
 
             now = time.time()
@@ -761,7 +766,8 @@ class DeepReplyAIPlugin(BasePlugin):
                 return HookResult()
 
             self._last_reply_at[(account, peer_id)] = now
-            self._set_reply_status("Входящее сообщение записано; отправляю запрос в " + label + "…")
+            prefix = "Входящее сохранено" if history_saved else "Входящее получено, но история не сохранена"
+            self._set_reply_status(prefix + "; отправляю запрос в " + label + "…")
             delay_index = int(self.get_setting("reply_delay", 1) or 0)
             delay_seconds = [0, 3, 5, 10][max(0, min(3, delay_index))]
             self._start_background(
@@ -797,7 +803,8 @@ class DeepReplyAIPlugin(BasePlugin):
 
     def on_updates_hook(self, container_name: str, account: int, updates: Any) -> HookResult:
         """Fallback parser for Telegram update containers; ignore unrelated batches quietly."""
-        if container_name not in ("TL_updates", "TL_updatesCombined", "TL_updateShort"):
+        container_name = str(container_name or "")
+        if not any(name in container_name for name in ("TL_updates", "TL_updateShort")):
             return HookResult()
         if not self.get_setting("enabled", False):
             return HookResult()
