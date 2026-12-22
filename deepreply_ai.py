@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.4.6"
+__version__ = "0.4.7"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -70,7 +70,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.4.6 loaded")
+        self.logger.info("DeepReply AI 0.4.7 loaded")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -166,7 +166,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.4.6"),
+            Text(text="Версия плагина: 0.4.7"),
         ]
 
     # ---------- Local data ----------
@@ -276,31 +276,22 @@ class DeepReplyAIPlugin(BasePlugin):
     def _debug_menu_context(self, context):
         try:
             ctx = self._normalize_menu_context(context)
-            lines = ["Диагностика контекста меню", "Тип контекста: " + type(context).__name__]
-            lines.append("Ключи: " + (", ".join(sorted(map(str, ctx.keys()))) or "нет"))
-            for key, value in ctx.items():
-                name = str(key)
-                if name.lower() in ("dialog_id", "dialogid", "chatid", "chat_id", "userid", "user_id", "account", "peer_id", "peerid"):
-                    lines.append(name + " = " + str(value)[:80] + " (" + type(value).__name__ + ")")
-                elif name in ("chat", "chatFull", "user", "userFull", "message", "fragment", "context"):
-                    nested = self._normalize_menu_context(value)
-                    fields = list(nested.keys())[:25]
-                    if not fields and value is not None:
-                        try:
-                            fields = [x for x in dir(value) if any(t in x.lower() for t in ("id", "chat", "dialog", "peer"))][:25]
-                        except Exception:
-                            pass
-                    lines.append(name + ": " + type(value).__name__ + (", поля/методы: " + ", ".join(map(str, fields)) if fields else ""))
+            keys = ",".join(sorted(map(str, ctx.keys())))[:110] or "none"
             peer_id, chat = self._context_chat(context)
-            lines.append("Распознанный ID: " + str(peer_id))
-            lines.append("Объект чата: " + (type(chat).__name__ if chat is not None else "не найден"))
-            result = "\n".join(lines)[:1800]
-            self.set_setting("last_error", result, reload_settings=True)
-            self.logger.info("DeepReply menu diagnostic: %s", result)
+            chat_type = type(chat).__name__ if chat is not None else "none"
+            # Keep the entire diagnostic on one line: some settings rows clip multiline text.
+            result = ("type=" + type(context).__name__ +
+                      " | keys=" + keys +
+                      " | id=" + str(peer_id) +
+                      " | chat=" + chat_type)
+            self.set_setting("last_error", result[:230], reload_settings=True)
+            self.logger.info("DeepReply menu diagnostic: %s", result[:500])
             self._show_menu_result("Диагностика записана. Открой настройки → Диагностика.", False)
         except Exception as exc:
-            self.set_setting("last_error", "Ошибка диагностики: " + type(exc).__name__ + ": " + str(exc)[:180], reload_settings=True)
-            self._show_menu_result("Не удалось выполнить диагностику.", True)
+            result = "diagnostic_error=" + type(exc).__name__ + ":" + str(exc)[:100]
+            self.set_setting("last_error", result[:230], reload_settings=True)
+            self.logger.exception("DeepReply menu diagnostic failed")
+            self._show_menu_result("Ошибка диагностики: " + type(exc).__name__, True)
 
     # ---------- Chat menu allowlists ----------
     def _context_chat(self, context):
