@@ -1,19 +1,24 @@
 # DeepReply AI — exteraGram plugin
-# AI replies in private chats and can publish short daily posts to one selected channel.
-# Every generated message is clearly labeled as AI-generated.
+# Local dashboard, allowlists, bounded history and diagnostics.
+# AI-generated replies and posts are labeled.
 
+import json
+import os
+import time
 from typing import Any, List
+
 import requests
 
 from base_plugin import BasePlugin, HookResult, MenuItemData, MenuItemType
-from ui.settings import Header, Input, Switch, Text
+from ui.settings import Header, Divider, Input, Selector, Switch, Text
 from client_utils import GLOBAL_QUEUE, run_on_queue
+from file_utils import ensure_dir_exists, get_plugins_dir, read_file, write_file
 
 __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
-__description__ = "AI replies in private chats and publishes short posts to one selected channel."
+__description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -23,156 +28,291 @@ __category__ = ["integrations", "chats", "tools"]
 API_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-flash"
 AI_LABEL = "🤖 AI-ответ DeepReply:\n"
-MAX_HISTORY_MESSAGES = 8
-MAX_REPLY_CHARS = 1200
-MAX_INPUT_CHARS = 6000
-POST_INTERVAL_MS = 24 * 60 * 60 * 1000
+MAX_INPUT_CHARS = 5000
+MAX_REPLY_CHARS = 900
+MAX_HISTORY_ITEMS = 150
+MAX_CHANNELS = 5
+PUBLISH_INTERVALS = [24, 48, 72]
 
 
 class DeepReplyAIPlugin(BasePlugin):
     def on_plugin_load(self):
-        self._history = {}
-        self._seen = set()
-        self._post_job_started = False
         self._active = True
+        self._post_job_started = False
+        self._last_reply_at = {}
+        self._data_dir = os.path.join(get_plugins_dir(), "deepreply_ai_data")
+        self._history_path = os.path.join(self._data_dir, "history.json")
+        ensure_dir_exists(self._data_dir)
+        self._history = self._load_history()
         self.add_hook("TL_updateNewMessage")
-        self.add_menu_item(
-            MenuItemData(
-                menu_type=MenuItemType.CHAT_ACTION_MENU,
-                text="Назначить этот канал для DeepReply",
-                on_click=self._select_channel,
-                icon="msg_channel",
-                subtext="Открой меню действий именно в нужном канале",
-                priority=5,
-            )
-        )
-        self.logger.info("DeepReply AI 0.3.0 loaded")
+        self.add_menu_item(MenuItemData(
+            menu_type=MenuItemType.CHAT_ACTION_MENU,
+            text="DeepReply: разрешить/убрать этот канал",
+            on_click=self._toggle_channel_from_menu,
+            icon="msg_channel",
+            subtext="Добавляет или убирает канал из списка публикаций",
+            priority=5,
+        ))
+        self.add_menu_item(MenuItemData(
+            menu_type=MenuItemType.CHAT_ACTION_MENU,
+            text="DeepReply: разрешить/убрать автоответы в этом чате",
+            on_click=self._toggle_chat_from_menu,
+            icon="msg_message",
+            subtext="Работает только для личных чатов",
+            priority=6,
+        ))
+        self.logger.info("DeepReply AI 0.4.0 loaded")
         self._watch_auto_publish()
 
+    # ---------- Settings dashboard ----------
     def create_settings(self) -> List[Any]:
+        key_ok = bool(str(self.get_setting("api_key", "") or "").strip())
+        chats = self._read_json_setting("allowed_chats_json", {})
+        channels = self._read_json_setting("allowed_channels_json", {})
+        history_count = len(self._history)
+        status = "🟢 Ключ добавлен" if key_ok else "🔴 Нет API-ключа"
         return [
-            Header(text="Подключение DeepSeek"),
-            Text(
-                text=(
-                    "Текст входящих личных сообщений и запросы на короткие посты "
-                    "передаются сервису DeepSeek. Не используй плагин для "
-                    "конфиденциальных переписок."
-                ),
-                red=True,
-            ),
-            Input(
-                key="api_key",
-                text="DeepSeek API key",
-                default="",
-                subtext="Ключ хранится в настройках приложения. Не публикуй его в GitHub и не отправляй в чат.",
-            ),
-            Header(text="Личные сообщения"),
-            Switch(
-                key="enabled",
-                text="Автоответ в личных чатах",
-                default=False,
-                subtext="Отвечает на новые входящие текстовые сообщения в личных чатах.",
-            ),
-            Header(text="Публикации в канале"),
-            Text(
-                text=(
-                    "Сначала открой нужный канал, нажми меню действий и выбери "
-                    "«Назначить этот канал для DeepReply». Затем включи автопубликацию. "
-                    "Плагин будет публиковать короткий пост не чаще одного раза в сутки."
-                )
-            ),
-            Switch(
-                key="auto_publish",
-                text="Автоматически публиковать в выбранном канале",
-                default=False,
-                subtext="Темы выбирает ИИ. Обычно 2–4 предложения. Можно отключить в любой момент.",
-            ),
-            Text(
-                text=(
-                    "Каждая публикация и каждый автоответ помечаются как созданные ИИ. "
-                    "Планировщик работает, пока приложение и плагин активны; Android "
-                    "может остановить его в фоне."
-                )
-            ),
+            Header(text="DEEPREPLY AI  •  ПАНЕЛЬ УПРАВЛЕНИЯ"),
+            Text(text=status + "   |   История: " + str(history_count) + " записей"),
+            Text(text="Личные чаты: " + str(len(chats)) + " в списке разрешённых   •   Каналы: " + str(len(channels)) + "/" + str(MAX_CHANNELS)),
+            Text(text="Подключение и ключ", icon="msg_settings", create_sub_fragment=self._connection_page),
+            Text(text="Автоответы", icon="msg_message", create_sub_fragment=self._replies_page),
+            Text(text="Публикации и список каналов", icon="msg_channel", create_sub_fragment=self._publishing_page),
+            Text(text="История входящих и отправленных сообщений", icon="msg_recent", create_sub_fragment=self._history_page),
+            Text(text="Диагностика и проверка API", icon="msg_info", create_sub_fragment=self._diagnostics_page),
+            Divider(),
+            Text(text="Важно: история хранится локально на устройстве. В DeepSeek отправляется текст сообщения, на которое включён автоответ. Не используй это в конфиденциальных переписках.", red=True),
         ]
 
-    def _select_channel(self, context):
+    def _connection_page(self):
+        return [
+            Header(text="ПОДКЛЮЧЕНИЕ DEEPSEEK"),
+            Input(key="api_key", text="API-ключ DeepSeek", default="", subtext="Хранится в настройках приложения. Не отправляй ключ никому и не добавляй его в GitHub."),
+            Text(text="Модель: " + MODEL),
+            Text(text="Проверить подключение", icon="msg_check", on_click=self._test_api),
+            Text(text=str(self.get_setting("last_api_status", "Проверка ещё не запускалась"))),
+        ]
+
+    def _replies_page(self):
+        allowed = self._read_json_setting("allowed_chats_json", {})
+        rows = [
+            Header(text="АВТООТВЕТЫ"),
+            Switch(key="enabled", text="Включить автоответы", default=False, subtext="Только новые входящие текстовые сообщения."),
+            Switch(key="reply_allowlist_only", text="Отвечать только в выбранных чатах", default=False, subtext="Если выключено — отвечает во всех личных чатах."),
+            Selector(key="reply_style", text="Стиль ответа", default=0, items=["Спокойный и естественный", "Дружелюбный", "С юмором, без грубости"]),
+            Selector(key="reply_length", text="Длина ответа", default=0, items=["Коротко", "Средне", "Подробно"]),
+            Selector(key="reply_delay", text="Задержка перед ответом", default=1, items=["0 секунд", "3 секунды", "5 секунд", "10 секунд"]),
+            Switch(key="save_history", text="Сохранять историю", default=True, subtext="Локально на устройстве, максимум 150 записей."),
+            Divider(text="Разрешённые личные чаты"),
+            Text(text="Чтобы добавить или убрать чат, открой его меню действий и нажми «DeepReply: разрешить/убрать автоответы в этом чате»."),
+        ]
+        if allowed:
+            for peer_id, title in sorted(allowed.items(), key=lambda item: str(item[1]).lower()):
+                rows.append(Text(text="Убрать чат: " + str(title) + "  [" + str(peer_id) + "]", icon="msg_delete", on_click=lambda view, pid=str(peer_id): self._remove_chat(pid)))
+        else:
+            rows.append(Text(text="Пока список пуст."))
+        return rows
+
+    def _publishing_page(self):
+        channels = self._read_json_setting("allowed_channels_json", {})
+        rows = [
+            Header(text="АВТОПУБЛИКАЦИЯ"),
+            Switch(key="auto_publish", text="Разрешить автоматические публикации", default=False, subtext="Публикации только в каналах из списка ниже."),
+            Selector(key="publish_interval", text="Минимальный интервал", default=0, items=["24 часа", "48 часов", "72 часа"]),
+            Selector(key="post_length", text="Размер публикации", default=0, items=["Короткая — 1–2 предложения", "Обычная — 2–4 предложения"]),
+            Text(text="Темы выбирает ИИ. Не чаще одной публикации за выбранный интервал на весь плагин. Минимум — 24 часа."),
+            Divider(text="Каналы, в которых разрешена публикация"),
+            Text(text="Открой канал → меню действий → «DeepReply: разрешить/убрать этот канал». Можно добавить до " + str(MAX_CHANNELS) + " каналов."),
+        ]
+        if channels:
+            for peer_id, info in sorted(channels.items(), key=lambda item: str(item[1].get("title", "")).lower()):
+                title = info.get("title", "Канал")
+                rows.append(Text(text="Убрать канал: " + str(title) + "  [" + str(peer_id) + "]", icon="msg_delete", on_click=lambda view, pid=str(peer_id): self._remove_channel(pid)))
+        else:
+            rows.append(Text(text="Список каналов пока пуст."))
+        return rows
+
+    def _history_page(self):
+        rows = [
+            Header(text="ЛОКАЛЬНАЯ ИСТОРИЯ"),
+            Text(text="Записываются только сообщения, которые плагин обработал, ответы ИИ и публикации. Это не полный архив всех прочитанных в Telegram сообщений."),
+            Text(text="Очистить историю", icon="msg_delete", red=True, on_click=self._clear_history),
+            Divider(),
+        ]
+        if not self._history:
+            rows.append(Text(text="История пока пустая."))
+        else:
+            for item in reversed(self._history[-40:]):
+                stamp = time.strftime("%d.%m %H:%M", time.localtime(item.get("time", 0)))
+                label = item.get("kind", "Событие")
+                status = item.get("status", "")
+                body = str(item.get("text", ""))[:220]
+                rows.append(Text(text=stamp + " • " + label + " • " + status + "\n" + body))
+        return rows
+
+    def _diagnostics_page(self):
+        return [
+            Header(text="ДИАГНОСТИКА"),
+            Text(text="Последний статус: " + str(self.get_setting("last_error", "Ошибок пока не записано"))),
+            Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
+            Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
+            Text(text="Версия плагина: 0.4.0"),
+        ]
+
+    # ---------- Local data ----------
+    def _read_json_setting(self, key, default):
         try:
-            dialog_id = int(context.get("dialog_id") or 0)
-            account = int(context.get("account") or 0)
-            if dialog_id >= 0:
-                self.logger.warning("DeepReply: выбранный чат не похож на канал; открой именно канал.")
+            value = self.get_setting(key, "")
+            return json.loads(value) if value else default
+        except Exception:
+            return default
+
+    def _save_json_setting(self, key, value):
+        self.set_setting(key, json.dumps(value, ensure_ascii=False), reload_settings=True)
+
+    def _load_history(self):
+        try:
+            raw = read_file(self._history_path)
+            return json.loads(raw) if raw else []
+        except Exception:
+            return []
+
+    def _save_history(self):
+        try:
+            write_file(self._history_path, json.dumps(self._history[-MAX_HISTORY_ITEMS:], ensure_ascii=False))
+        except Exception:
+            self.logger.exception("DeepReply: could not save local history")
+
+    def _record(self, kind, peer_id, text, status="OK"):
+        if not self.get_setting("save_history", True):
+            return
+        try:
+            self._history.append({
+                "time": int(time.time()),
+                "kind": str(kind),
+                "peer": str(peer_id),
+                "text": str(text or "")[:500],
+                "status": str(status)[:40],
+            })
+            self._history = self._history[-MAX_HISTORY_ITEMS:]
+            self._save_history()
+        except Exception:
+            self.logger.exception("DeepReply: history write failed")
+
+    def _clear_history(self, view=None):
+        self._history = []
+        self._save_history()
+        self.logger.info("DeepReply: local history cleared")
+
+    def _set_error(self, message):
+        safe = str(message or "Неизвестная ошибка")
+        if "Bearer " in safe:
+            safe = "Ошибка запроса; подробности скрыты"
+        self.set_setting("last_error", safe[:240], reload_settings=True)
+        self._record("Ошибка", "-", safe[:200], "ERROR")
+
+    # ---------- Chat menu allowlists ----------
+    def _context_chat(self, context):
+        chat = context.get("chat") if isinstance(context, dict) else None
+        raw_id = context.get("chatId") if isinstance(context, dict) else None
+        if raw_id is None and isinstance(context, dict):
+            raw_id = context.get("dialog_id")
+        if raw_id is None and chat is not None:
+            raw_id = getattr(chat, "id", None)
+        if raw_id is None:
+            return None, chat
+        try:
+            peer_id = int(raw_id)
+            return peer_id, chat
+        except Exception:
+            return None, chat
+
+    def _toggle_channel_from_menu(self, context):
+        try:
+            peer_id, chat = self._context_chat(context or {})
+            if peer_id is None or chat is None:
+                self.logger.warning("DeepReply: channel menu context missing chat/chatId; keys=%s", list((context or {}).keys()))
                 return
-            self.set_setting("target_channel_id", dialog_id)
-            self.set_setting("target_account", account)
-            self.logger.info("DeepReply: target channel selected: %s", dialog_id)
+            is_broadcast = bool(getattr(chat, "broadcast", False))
+            is_megagroup = bool(getattr(chat, "megagroup", False))
+            if not is_broadcast or is_megagroup:
+                self.logger.warning("DeepReply: current chat is not a broadcast channel")
+                return
+            if peer_id > 0:
+                peer_id = -peer_id
+            channels = self._read_json_setting("allowed_channels_json", {})
+            key = str(peer_id)
+            if key in channels:
+                del channels[key]
+                self.logger.info("DeepReply: channel removed from allowlist")
+            else:
+                if len(channels) >= MAX_CHANNELS:
+                    self.logger.warning("DeepReply: channel limit reached")
+                    return
+                title = str(getattr(chat, "title", "Канал"))
+                channels[key] = {"title": title, "account": int((context or {}).get("account", 0) or 0)}
+                self.logger.info("DeepReply: channel added to allowlist: %s", title)
+            self._save_json_setting("allowed_channels_json", channels)
             self._post_job_started = False
-            self._start_daily_job_if_ready()
         except Exception:
-            self.logger.exception("DeepReply: could not select target channel")
+            self.logger.exception("DeepReply: could not update channel allowlist")
 
-    def _watch_auto_publish(self):
-        if not getattr(self, "_active", False):
-            return
-        self._start_daily_job_if_ready()
-        run_on_queue(lambda: self._watch_auto_publish(), GLOBAL_QUEUE, 60000)
+    def _toggle_chat_from_menu(self, context):
+        try:
+            peer_id, chat = self._context_chat(context or {})
+            if peer_id is None:
+                self.logger.warning("DeepReply: chat menu context missing chatId")
+                return
+            if peer_id < 0:
+                self.logger.warning("DeepReply: allowlist for auto-replies accepts private chats only")
+                return
+            chats = self._read_json_setting("allowed_chats_json", {})
+            key = str(peer_id)
+            if key in chats:
+                del chats[key]
+            else:
+                title = str(getattr(chat, "first_name", "") or getattr(chat, "title", "") or ("Чат " + key))
+                chats[key] = title
+            self._save_json_setting("allowed_chats_json", chats)
+        except Exception:
+            self.logger.exception("DeepReply: could not update chat allowlist")
 
-    def _start_daily_job_if_ready(self):
-        if self._post_job_started:
-            return
-        if not self.get_setting("auto_publish", False):
-            return
-        channel_id = int(self.get_setting("target_channel_id", 0) or 0)
-        account = int(self.get_setting("target_account", -1) or 0)
-        api_key = str(self.get_setting("api_key", "") or "").strip()
-        if channel_id >= 0 or not api_key:
-            return
-        self._post_job_started = True
-        self.logger.info("DeepReply: daily channel publisher scheduled")
-        run_on_queue(
-            lambda: self._daily_publish(account),
-            GLOBAL_QUEUE,
-            POST_INTERVAL_MS,
-        )
+    def _remove_chat(self, peer_id):
+        chats = self._read_json_setting("allowed_chats_json", {})
+        chats.pop(str(peer_id), None)
+        self._save_json_setting("allowed_chats_json", chats)
 
-    def _daily_publish(self, account: int):
+    def _remove_channel(self, peer_id):
+        channels = self._read_json_setting("allowed_channels_json", {})
+        channels.pop(str(peer_id), None)
+        self._save_json_setting("allowed_channels_json", channels)
         self._post_job_started = False
-        if not self.get_setting("auto_publish", False):
-            return
-        channel_id = int(self.get_setting("target_channel_id", 0) or 0)
+
+    # ---------- API and message processing ----------
+    def _test_api(self, view=None):
         api_key = str(self.get_setting("api_key", "") or "").strip()
-        if channel_id >= 0 or not api_key:
-            self.logger.warning("DeepReply: select a channel and add API key before publishing")
+        if not api_key:
+            self.set_setting("last_api_status", "Сначала добавь API-ключ", reload_settings=True)
             return
         try:
-            answer = self._ask_deepseek(
-                api_key,
-                [
-                    {
-                        "role": "system",
-                        "content": (
-                            "Ты автор коротких публикаций для небольшого Telegram-канала. "
-                            "Сам выбирай интересную, безопасную и разнообразную тему: "
-                            "технологии, наука, повседневные наблюдения, культура, игры, "
-                            "история или любопытные факты. Пиши по-русски, живо и понятно, "
-                            "обычно 2–4 коротких предложения. Не делай длинные посты, "
-                            "не выдумывай свежие новости и точные факты, если не уверен. "
-                            "Верни только текст публикации."
-                        ),
-                    },
-                    {"role": "user", "content": "Придумай одну новую короткую публикацию."},
-                ],
-                max_tokens=220,
+            response = requests.get(
+                "https://api.deepseek.com/models",
+                headers={"Authorization": "Bearer " + api_key},
+                timeout=(8, 15),
             )
-            if not answer:
-                self.logger.warning("DeepReply: empty channel post; retrying tomorrow")
-            else:
-                self.client(account).send_text(channel_id, AI_LABEL + answer[:MAX_REPLY_CHARS])
-                self.logger.info("DeepReply: daily post sent to selected channel")
-        except Exception:
-            self.logger.exception("DeepReply: channel publication failed")
-        finally:
-            self._start_daily_job_if_ready()
+            response.raise_for_status()
+            self.set_setting("last_api_status", "Подключение успешно • HTTP " + str(response.status_code), reload_settings=True)
+            self.logger.info("DeepReply: API connection check succeeded")
+        except Exception as exc:
+            self.set_setting("last_api_status", "Ошибка API: " + str(exc)[:160], reload_settings=True)
+            self.logger.exception("DeepReply: API connection check failed")
+
+    def _extract_private_peer(self, message):
+        peer = getattr(message, "peer_id", None)
+        user_id = int(getattr(peer, "user_id", 0) or 0) if peer is not None else 0
+        if user_id > 0:
+            return user_id
+        return 0
 
     def on_update_hook(self, update_name: str, account: int, update: Any) -> HookResult:
         if update_name != "TL_updateNewMessage" or not self.get_setting("enabled", False):
@@ -181,42 +321,55 @@ class DeepReplyAIPlugin(BasePlugin):
             message = getattr(update, "message", None)
             if message is None or bool(getattr(message, "out", False)):
                 return HookResult()
-            dialog_id = int(getattr(message, "dialog_id", 0) or 0)
-            if dialog_id <= 0:
+            peer_id = self._extract_private_peer(message)
+            if peer_id <= 0:
+                return HookResult()
+            chats = self._read_json_setting("allowed_chats_json", {})
+            if self.get_setting("reply_allowlist_only", False) and str(peer_id) not in chats:
                 return HookResult()
             body = str(getattr(message, "message", "") or "").strip()
             if not body or len(body) > MAX_INPUT_CHARS:
                 return HookResult()
             message_id = int(getattr(message, "id", 0) or 0)
-            key = (account, dialog_id, message_id)
-            if message_id and key in self._seen:
+            seen = getattr(self, "_seen", None)
+            if seen is None:
+                self._seen = set()
+                seen = self._seen
+            key = (int(account), peer_id, message_id)
+            if message_id and key in seen:
                 return HookResult()
             if message_id:
-                self._seen.add(key)
-                if len(self._seen) > 1500:
-                    self._seen.clear()
-                    self._seen.add(key)
+                seen.add(key)
+                if len(seen) > 2000:
+                    seen.clear()
+                    seen.add(key)
             api_key = str(self.get_setting("api_key", "") or "").strip()
             if not api_key:
-                self.logger.warning("DeepReply: add the API key in plugin settings")
+                self.logger.warning("DeepReply: API key missing")
                 return HookResult()
-            run_on_queue(lambda: self._generate_and_send(account, dialog_id, body, api_key))
+            now = time.time()
+            cooldown = self._last_reply_at.get((account, peer_id), 0)
+            if now - cooldown < 10:
+                return HookResult()
+            self._last_reply_at[(account, peer_id)] = now
+            self._record("Входящее", peer_id, body, "получено")
+            delay_index = int(self.get_setting("reply_delay", 1) or 0)
+            delay_seconds = [0, 3, 5, 10][max(0, min(3, delay_index))]
+            run_on_queue(lambda: self._generate_and_send(account, peer_id, body, api_key), GLOBAL_QUEUE, delay_seconds * 1000)
         except Exception:
             self.logger.exception("DeepReply: failed to process incoming update")
         return HookResult()
 
-    def _ask_deepseek(self, api_key: str, messages: list, max_tokens: int = 450) -> str:
+    def _ask_deepseek(self, api_key, messages, max_tokens=260):
         response = requests.post(
             API_URL,
-            headers={
-                "Authorization": "Bearer " + api_key,
-                "Content-Type": "application/json",
-            },
+            headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
             json={
                 "model": MODEL,
                 "messages": messages,
                 "stream": False,
                 "max_tokens": max_tokens,
+                "thinking": {"type": "disabled"},
             },
             timeout=(10, 35),
         )
@@ -224,41 +377,98 @@ class DeepReplyAIPlugin(BasePlugin):
         payload = response.json()
         return str(payload["choices"][0]["message"].get("content") or "").strip()
 
-    def _generate_and_send(self, account: int, dialog_id: int, body: str, api_key: str):
+    def _generate_and_send(self, account, peer_id, body, api_key):
         try:
-            history_key = (account, dialog_id)
-            history = list(self._history.get(history_key, []))
-            messages = [
-                {
-                    "role": "system",
-                    "content": (
-                        "Ты — DeepReply AI, автоматический ИИ-помощник. Не скрывай, "
-                        "что ты искусственный интеллект. Не утверждай, что ты человек "
-                        "или владелец аккаунта. Не обещай действий от имени владельца. "
-                        "Не запрашивай пароли, коды входа или платёжные данные. Если "
-                        "нужно личное решение владельца, скажи, что он ответит сам. "
-                        "Пиши кратко и на языке собеседника."
-                    ),
-                }
+            style_index = int(self.get_setting("reply_style", 0) or 0)
+            styles = [
+                "Спокойный, естественный тон.",
+                "Дружелюбный и тёплый тон, без фамильярности.",
+                "Лёгкий уместный юмор, без оскорблений.",
             ]
-            messages.extend(history[-MAX_HISTORY_MESSAGES:])
-            messages.append({"role": "user", "content": body})
-            answer = self._ask_deepseek(api_key, messages)
+            length_index = int(self.get_setting("reply_length", 0) or 0)
+            limits = [120, 260, 420]
+            prompt = (
+                "Ты — DeepReply AI, автоматический ИИ-помощник. Всегда честно обозначай, "
+                "что ты ИИ; не выдавай себя за владельца аккаунта или человека. "
+                "Не запрашивай пароли, коды входа или платёжные данные. "
+                "Отвечай кратко и на языке собеседника. " + styles[max(0, min(2, style_index))]
+            )
+            answer = self._ask_deepseek(api_key, [
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": body},
+            ], max_tokens=limits[max(0, min(2, length_index))])
             if not answer:
-                self.logger.warning("DeepReply: DeepSeek returned an empty answer")
+                self._record("Ответ ИИ", peer_id, "Пустой ответ от модели", "ошибка")
                 return
             answer = answer[:MAX_REPLY_CHARS]
-            self.client(account).send_text(dialog_id, AI_LABEL + answer)
-            updated = history + [
-                {"role": "user", "content": body},
-                {"role": "assistant", "content": answer},
-            ]
-            self._history[history_key] = updated[-MAX_HISTORY_MESSAGES:]
-        except Exception:
+            self.client(account).send_text(peer_id, AI_LABEL + answer)
+            self._record("Ответ ИИ", peer_id, answer, "отправлено")
+        except Exception as exc:
+            self._set_error("Не удалось создать или отправить ответ: " + str(exc))
             self.logger.exception("DeepReply: generation or sending failed")
+
+    # ---------- Scheduled channel publication ----------
+    def _watch_auto_publish(self):
+        if not getattr(self, "_active", False):
+            return
+        self._start_daily_job_if_ready()
+        run_on_queue(lambda: self._watch_auto_publish(), GLOBAL_QUEUE, 60000)
+
+    def _start_daily_job_if_ready(self):
+        if self._post_job_started or not self.get_setting("auto_publish", False):
+            return
+        channels = self._read_json_setting("allowed_channels_json", {})
+        api_key = str(self.get_setting("api_key", "") or "").strip()
+        if not channels or not api_key:
+            return
+        self._post_job_started = True
+        last_post = float(self.get_setting("last_post_at", 0) or 0)
+        interval_index = int(self.get_setting("publish_interval", 0) or 0)
+        interval = PUBLISH_INTERVALS[max(0, min(2, interval_index))] * 3600
+        delay_ms = max(60000, int((last_post + interval - time.time()) * 1000)) if last_post else interval * 1000
+        run_on_queue(self._daily_publish, GLOBAL_QUEUE, delay_ms)
+
+    def _daily_publish(self):
+        self._post_job_started = False
+        if not self.get_setting("auto_publish", False):
+            return
+        channels = self._read_json_setting("allowed_channels_json", {})
+        api_key = str(self.get_setting("api_key", "") or "").strip()
+        if not channels or not api_key:
+            return
+        try:
+            ids = sorted(channels.keys())
+            cursor = int(self.get_setting("channel_cursor", 0) or 0) % len(ids)
+            peer_key = ids[cursor]
+            info = channels[peer_key]
+            account = int(info.get("account", 0) or 0)
+            peer_id = int(peer_key)
+            length_index = int(self.get_setting("post_length", 0) or 0)
+            length_text = "1–2 коротких предложения" if length_index == 0 else "2–4 коротких предложения"
+            answer = self._ask_deepseek(api_key, [
+                {"role": "system", "content": (
+                    "Ты пишешь короткий пост для Telegram-канала. Сам выбери безопасную "
+                    "интересную тему из технологий, науки, культуры, игр, истории или "
+                    "повседневных наблюдений. Русский язык, живой стиль, " + length_text +
+                    ". Не придумывай свежие новости и сомнительные факты. Верни только текст."
+                )},
+                {"role": "user", "content": "Придумай одну новую короткую публикацию."},
+            ], max_tokens=180 if length_index == 0 else 260)
+            if not answer:
+                self._record("Публикация", peer_id, "Модель вернула пустой текст", "ошибка")
+                return
+            answer = answer[:MAX_REPLY_CHARS]
+            self.client(account).send_text(peer_id, AI_LABEL + answer)
+            self.set_setting("last_post_at", int(time.time()))
+            self.set_setting("channel_cursor", (cursor + 1) % len(ids))
+            self._record("Публикация", peer_id, answer, "отправлено")
+        except Exception as exc:
+            self._set_error("Ошибка публикации: " + str(exc))
+            self.logger.exception("DeepReply: channel publication failed")
+        finally:
+            self._start_daily_job_if_ready()
 
     def on_plugin_unload(self):
         self._active = False
-        self._history = {}
-        self._seen = set()
         self._post_job_started = False
+        self._save_history()
