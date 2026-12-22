@@ -8,8 +8,8 @@
     {
       "id": "deepreply_ai",
       "name": "DeepReply AI",
-      "description": "AI auto-replies in private chats and publishes short daily posts to one selected channel.",
-      "author": "@kkiyama228",
+      "description": "AI replies in private chats and publishes short posts to one selected channel.",
+      "author": "kkiyama228",
       "version": "0.3.0",
       "icon": "exteraPlugins/1",
       "app_version": ">=12.5.1",
@@ -17,7 +17,8 @@
       "requirements": "requests",
       "category": [
         "integrations",
-        "chats"
+        "chats",
+        "tools"
       ],
       "file": "plugins/deepreply_ai/deepreply_ai.plugin",
       "sha256": "735ac5cdce3985a7d63c3826fcc5c880a248ac6feedf655c3ff13c1f07e536fb",
