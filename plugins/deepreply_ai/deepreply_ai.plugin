@@ -20,7 +20,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.8.4"
+__version__ = "0.8.5"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -99,6 +99,8 @@ class DeepReplyAIPlugin(BasePlugin):
         return [
             Header(text="DEEPREPLY AI  •  ПАНЕЛЬ УПРАВЛЕНИЯ"),
             Text(text=status + "   |   История: " + str(history_count) + " записей"),
+            Text(text="Автоответы: " + ("ВКЛ" if self.get_setting("enabled", False) else "ВЫКЛ") +
+                 "   •   Статус: " + str(self.get_setting("last_reply_status", "Ожидает входящего сообщения"))),
             Text(text="Личные чаты: " + str(len(chats)) + " в списке разрешённых   •   Каналы: " + str(len(channels)) + "/" + str(MAX_CHANNELS)),
             Text(text="Подключение и ключ", icon="msg_settings", create_sub_fragment=self._connection_page),
             Text(text="Автоответы", icon="msg_message", create_sub_fragment=self._replies_page),
@@ -130,6 +132,8 @@ class DeepReplyAIPlugin(BasePlugin):
         allowed = self._read_json_setting("allowed_chats_json", {})
         rows = [
             Header(text="АВТООТВЕТЫ"),
+            Text(text="Текущий статус: " + str(self.get_setting("last_reply_status", "Ожидает входящего сообщения"))),
+            Text(text="Автоответы сейчас: " + ("ВКЛ" if self.get_setting("enabled", False) else "ВЫКЛ")),
             Switch(key="enabled", text="Включить автоответы", default=False, subtext="Только новые входящие текстовые сообщения."),
             Switch(key="reply_allowlist_only", text="Отвечать только в выбранных чатах", default=True, subtext="Включено: отвечает только в выбранных личных чатах."),
             Selector(key="reply_style", text="Стиль ответа", default=0, items=["Спокойный и естественный", "Дружелюбный", "С юмором, без грубости"]),
@@ -687,6 +691,7 @@ class DeepReplyAIPlugin(BasePlugin):
         if not any(name in update_name for name in ("TL_updateNewMessage", "TL_updateShortMessage")):
             return HookResult()
         if not self.get_setting("enabled", False):
+            self._set_reply_status("Получено новое сообщение, но автоответы выключены.")
             return HookResult()
 
         try:
