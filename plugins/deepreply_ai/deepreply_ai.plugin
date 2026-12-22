@@ -34,6 +34,7 @@ class DeepReplyAIPlugin(BasePlugin):
         self._history = {}
         self._seen = set()
         self._post_job_started = False
+        self._active = True
         self.add_hook("TL_updateNewMessage")
         self.add_menu_item(
             MenuItemData(
@@ -46,7 +47,7 @@ class DeepReplyAIPlugin(BasePlugin):
             )
         )
         self.logger.info("DeepReply AI 0.3.0 loaded")
-        self._start_daily_job_if_ready()
+        self._watch_auto_publish()
 
     def create_settings(self) -> List[Any]:
         return [
@@ -109,6 +110,12 @@ class DeepReplyAIPlugin(BasePlugin):
             self._start_daily_job_if_ready()
         except Exception:
             self.logger.exception("DeepReply: could not select target channel")
+
+    def _watch_auto_publish(self):
+        if not getattr(self, "_active", False):
+            return
+        self._start_daily_job_if_ready()
+        run_on_queue(lambda: self._watch_auto_publish(), GLOBAL_QUEUE, 60000)
 
     def _start_daily_job_if_ready(self):
         if self._post_job_started:
@@ -251,6 +258,7 @@ class DeepReplyAIPlugin(BasePlugin):
             self.logger.exception("DeepReply: generation or sending failed")
 
     def on_plugin_unload(self):
+        self._active = False
         self._history = {}
         self._seen = set()
         self._post_job_started = False
