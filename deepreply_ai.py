@@ -13,12 +13,13 @@ from base_plugin import BasePlugin, HookResult, MenuItemData, MenuItemType
 from ui.settings import Header, Divider, Input, Selector, Switch, Text
 from client_utils import GLOBAL_QUEUE, run_on_queue, get_messages_controller
 from file_utils import ensure_dir_exists, get_plugins_dir, read_file, write_file
+from ui.bulletin import BulletinHelper
 
 __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -26,7 +27,7 @@ __requirements__ = ["requests"]
 __category__ = ["integrations", "chats", "tools"]
 
 API_URL = "https://api.deepseek.com/chat/completions"
-MODEL = "deepseek-flash"
+MODEL = "deepseek-v4-flash"
 AI_LABEL = "🤖 AI-ответ DeepReply:\n"
 MAX_INPUT_CHARS = 5000
 MAX_REPLY_CHARS = 900
@@ -61,7 +62,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.4.0 loaded")
+        self.logger.info("DeepReply AI 0.4.2 loaded")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -156,7 +157,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Последний статус: " + str(self.get_setting("last_error", "Ошибок пока не записано"))),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.4.0"),
+            Text(text="Версия плагина: 0.4.2"),
         ]
 
     # ---------- Local data ----------
@@ -218,80 +219,120 @@ class DeepReplyAIPlugin(BasePlugin):
         chat = context.get("chat")
         if chat is None:
             chat_full = context.get("chatFull")
-            chat = getattr(chat_full, "chat", None) if chat_full is not None else None
-        raw_id = context.get("chatId")
+            if chat_full is not None:
+                chat = getattr(chat_full, "chat", None)
+        raw_id = context.get("dialog_id")
         if raw_id is None:
-            raw_id = context.get("dialog_id")
+            raw_id = context.get("chatId")
         if raw_id is None and chat is not None:
             raw_id = getattr(chat, "id", None)
         try:
             peer_id = int(raw_id) if raw_id is not None else None
         except Exception:
             peer_id = None
-
-        # CHAT_ACTION_MENU may provide dialog_id without the Chat object.
-        # Resolve the chat through the account's MessagesController.
-        if chat is None and peer_id is not None:
+        if chat is None and peer_id not in (None, 0):
             try:
                 account = int(context.get("account", 0) or 0)
                 controller = get_messages_controller(account)
-                chat = controller.getChat(abs(peer_id)) if controller is not None else None
+                if controller is not None:
+                    chat = controller.getChat(abs(peer_id))
             except Exception:
-                self.logger.exception("DeepReply: failed to resolve chat from dialog_id=%s", peer_id)
+                self.logger.exception("DeepReply: getChat failed; context keys=%s", list(context.keys()))
+        if peer_id is None and chat is not None:
+            try:
+                peer_id = int(getattr(chat, "id", 0) or 0)
+            except Exception:
+                peer_id = None
         return peer_id, chat
+
+    def _show_menu_result(self, message, error=False):
+        try:
+            if error:
+                BulletinHelper.show_error(str(message))
+            else:
+                BulletinHelper.show_success(str(message))
+        except Exception:
+            self.logger.exception("DeepReply: could not show menu bulletin: %s", message)
 
     def _toggle_channel_from_menu(self, context):
         try:
-            peer_id, chat = self._context_chat(context or {})
-            if peer_id is None or chat is None:
-                self.set_setting("last_error", "Не удалось определить канал из меню. Проверь журнал плагина.", reload_settings=True)
-                self.logger.warning("DeepReply: channel context unresolved; peer_id=%s keys=%s", peer_id, list((context or {}).keys()))
+            context = context if isinstance(context, dict) else {}
+            self.logger.info("DeepReply channel menu clicked; context keys=%s", list(context.keys()))
+            peer_id, chat = self._context_chat(context)
+            if peer_id in (None, 0):
+                self.set_setting("last_error", "Меню вызвано, но exteraGram не передал ID чата. Ключи: " + ", ".join(map(str, context.keys()))[:120], reload_settings=True)
+                self._show_menu_result("Не удалось получить ID канала. Подробности — в журнале плагина.", True)
+                self.logger.warning("DeepReply: channel context has no peer id; context=%s", str(context)[:1000])
+                return
+            if chat is None:
+                self.set_setting("last_error", "ID получен (" + str(peer_id) + "), но объект канала не найден.", reload_settings=True)
+                self._show_menu_result("ID получен, но канал не найден в кэше Telegram.", True)
                 return
             is_broadcast = bool(getattr(chat, "broadcast", False))
             is_megagroup = bool(getattr(chat, "megagroup", False))
             if not is_broadcast or is_megagroup:
-                self.set_setting("last_error", "Это не вещательный канал. Группы и супергруппы добавлять нельзя.", reload_settings=True)
-                self.logger.warning("DeepReply: current chat is not a broadcast channel; id=%s", peer_id)
+                self.set_setting("last_error", "Выбранный диалог не является вещательным каналом.", reload_settings=True)
+                self._show_menu_result("Это не канал для публикаций. Группы и супергруппы не подходят.", True)
                 return
             if peer_id > 0:
                 peer_id = -peer_id
             channels = self._read_json_setting("allowed_channels_json", {})
             key = str(peer_id)
+            title = str(getattr(chat, "title", "Канал") or "Канал")
             if key in channels:
                 del channels[key]
-                self.logger.info("DeepReply: channel removed from allowlist")
+                result_text = "Канал удалён: " + title
             else:
                 if len(channels) >= MAX_CHANNELS:
-                    self.logger.warning("DeepReply: channel limit reached")
+                    self._show_menu_result("Достигнут лимит: максимум " + str(MAX_CHANNELS) + " каналов.", True)
                     return
-                title = str(getattr(chat, "title", "Канал"))
-                channels[key] = {"title": title, "account": int((context or {}).get("account", 0) or 0)}
-                self.logger.info("DeepReply: channel added to allowlist: %s", title)
+                channels[key] = {"title": title, "account": int(context.get("account", 0) or 0)}
+                result_text = "Канал добавлен: " + title
             self._save_json_setting("allowed_channels_json", channels)
-            self.set_setting("last_error", "Канал добавлен в список публикаций: " + str(getattr(chat, "title", "Канал")) if key in channels else "Канал удалён из списка публикаций", reload_settings=True)
+            self.set_setting("last_error", result_text, reload_settings=True)
             self._post_job_started = False
-        except Exception:
-            self.logger.exception("DeepReply: could not update channel allowlist")
+            self.logger.info("DeepReply: %s; peer_id=%s", result_text, peer_id)
+            self._show_menu_result(result_text)
+        except Exception as exc:
+            self.set_setting("last_error", "Ошибка добавления канала: " + str(exc)[:160], reload_settings=True)
+            self.logger.exception("DeepReply: channel menu handler crashed")
+            self._show_menu_result("Ошибка обработчика канала. Открой диагностику.", True)
 
     def _toggle_chat_from_menu(self, context):
         try:
-            peer_id, chat = self._context_chat(context or {})
-            if peer_id is None:
-                self.logger.warning("DeepReply: chat menu context missing chatId")
+            context = context if isinstance(context, dict) else {}
+            self.logger.info("DeepReply private-chat menu clicked; context keys=%s", list(context.keys()))
+            peer_id, chat = self._context_chat(context)
+            if peer_id in (None, 0):
+                self.set_setting("last_error", "Меню вызвано, но ID чата не передан.", reload_settings=True)
+                self._show_menu_result("Не удалось определить личный чат.", True)
+                self.logger.warning("DeepReply: private-chat context missing id; context=%s", str(context)[:1000])
                 return
             if peer_id < 0:
-                self.logger.warning("DeepReply: allowlist for auto-replies accepts private chats only")
+                self._show_menu_result("Это не личная переписка. Для автоответов выбери личный чат.", True)
                 return
             chats = self._read_json_setting("allowed_chats_json", {})
             key = str(peer_id)
             if key in chats:
                 del chats[key]
+                result_text = "Личный чат удалён из разрешённых."
             else:
-                title = str(getattr(chat, "first_name", "") or getattr(chat, "title", "") or ("Чат " + key))
+                title = ""
+                if chat is not None:
+                    title = str(getattr(chat, "first_name", "") or getattr(chat, "title", "") or "")
+                if not title:
+                    user = context.get("user") or context.get("userFull")
+                    title = str(getattr(user, "first_name", "") or getattr(user, "title", "") or ("Чат " + key))
                 chats[key] = title
+                result_text = "Личный чат добавлен: " + title
             self._save_json_setting("allowed_chats_json", chats)
-        except Exception:
-            self.logger.exception("DeepReply: could not update chat allowlist")
+            self.set_setting("last_error", result_text, reload_settings=True)
+            self.logger.info("DeepReply: %s; peer_id=%s", result_text, peer_id)
+            self._show_menu_result(result_text)
+        except Exception as exc:
+            self.set_setting("last_error", "Ошибка добавления личного чата: " + str(exc)[:160], reload_settings=True)
+            self.logger.exception("DeepReply: private-chat menu handler crashed")
+            self._show_menu_result("Ошибка обработчика личного чата. Открой диагностику.", True)
 
     def _remove_chat(self, peer_id):
         chats = self._read_json_setting("allowed_chats_json", {})
