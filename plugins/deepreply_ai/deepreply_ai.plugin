@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -168,7 +168,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.5.1"),
+            Text(text="Версия плагина: 0.5.2"),
         ]
 
     # ---------- Local data ----------
@@ -646,8 +646,22 @@ class DeepReplyAIPlugin(BasePlugin):
                 self.logger.info("DeepReply: TL_updates has no updates field")
                 return HookResult()
 
+            # Java collections exposed by Chaquopy are not always Python-iterable.
+            try:
+                count = int(items.size())
+                entries = [items.get(i) for i in range(count)]
+            except Exception:
+                try:
+                    count = len(items)
+                    entries = [items[i] for i in range(count)]
+                except Exception:
+                    iterator = items.iterator()
+                    entries = []
+                    while iterator.hasNext():
+                        entries.append(iterator.next())
+
             processed = 0
-            for item in items:
+            for item in entries:
                 if getattr(item, "message", None) is not None:
                     processed += 1
                     self.on_update_hook("TL_updateNewMessage", account, item)
