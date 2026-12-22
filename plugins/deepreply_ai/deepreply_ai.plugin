@@ -20,7 +20,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.8.3"
+__version__ = "0.8.4"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -86,7 +86,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Запускает отдельную проверку подключения",
             priority=7,
         ))
-        self.logger.info("DeepReply AI 0.8.3 loaded; Gemini, Qwen and Groq providers available")
+        self.logger.info("DeepReply AI 0.8.4 loaded; Gemini, Qwen and Groq providers available")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -192,7 +192,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить API выбранного ИИ", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка выполняет короткий запрос к выбранному провайдеру; API-ключ не записывается в журнал."),
-            Text(text="Версия плагина: 0.8.3"),
+            Text(text="Версия плагина: 0.8.4"),
         ]
 
     # ---------- Local data ----------
@@ -690,7 +690,7 @@ class DeepReplyAIPlugin(BasePlugin):
             return HookResult()
 
         try:
-            if update_name == "TL_updateShortMessage":
+            if "TL_updateShortMessage" in update_name:
                 message = update
                 peer_id = self._coerce_peer_id(self._read_object_value(update, "user_id", "userId")) or 0
                 body_value = self._read_object_value(update, "message") or ""
