@@ -10,7 +10,7 @@
       "name": "DeepReply AI",
       "description": "AI replies with allowlists, local history and diagnostics.",
       "author": "kkiyama228",
-      "version": "0.5.2",
+      "version": "0.5.3",
       "icon": "exteraPlugins/1",
       "app_version": ">=12.5.1",
       "sdk_version": ">=1.4.5.0",
@@ -21,9 +21,9 @@
         "tools"
       ],
       "file": "plugins/deepreply_ai/deepreply_ai.plugin",
-      "sha256": "ece90010c7d4b7a8421f4ab1c7b0022312027a7a0cb9868e81d6ff129e27b69f",
-      "size": 43456,
-      "updated_at": "2026-12-22T00:00:00Z"
+      "sha256": "8d88ab4cdc4d08e11eddb3bcd95db5f4f4691adb5a0f15f450988244ebddfdfd",
+      "size": 44172,
+      "updated_at": "2026-12-22T10:30:00Z"
     }
   ]
 }
