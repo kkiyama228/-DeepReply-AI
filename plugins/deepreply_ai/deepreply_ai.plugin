@@ -215,7 +215,10 @@ class DeepReplyAIPlugin(BasePlugin):
     def _context_chat(self, context):
         if not isinstance(context, dict):
             return None, None
-        chat = context.get("chat") or context.get("chatFull")
+        chat = context.get("chat")
+        if chat is None:
+            chat_full = context.get("chatFull")
+            chat = getattr(chat_full, "chat", None) if chat_full is not None else None
         raw_id = context.get("chatId")
         if raw_id is None:
             raw_id = context.get("dialog_id")
