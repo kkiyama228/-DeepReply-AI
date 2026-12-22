@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.4.4"
+__version__ = "0.4.5"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -48,6 +48,14 @@ class DeepReplyAIPlugin(BasePlugin):
         self.add_hook("TL_updateNewMessage")
         self.add_menu_item(MenuItemData(
             menu_type=MenuItemType.CHAT_ACTION_MENU,
+            text="DeepReply: диагностика ID чата",
+            on_click=self._debug_menu_context,
+            icon="msg_info",
+            subtext="Показывает, какие данные меню передаёт плагину",
+            priority=4,
+        ))
+        self.add_menu_item(MenuItemData(
+            menu_type=MenuItemType.CHAT_ACTION_MENU,
             text="DeepReply: разрешить/убрать этот канал",
             on_click=self._toggle_channel_from_menu,
             icon="msg_channel",
@@ -62,7 +70,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.4.4 loaded")
+        self.logger.info("DeepReply AI 0.4.5 loaded")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -155,9 +163,10 @@ class DeepReplyAIPlugin(BasePlugin):
         return [
             Header(text="ДИАГНОСТИКА"),
             Text(text="Последний статус: " + str(self.get_setting("last_error", "Ошибок пока не записано"))),
+            Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.4.4"),
+            Text(text="Версия плагина: 0.4.5"),
         ]
 
     # ---------- Local data ----------
@@ -211,6 +220,31 @@ class DeepReplyAIPlugin(BasePlugin):
             safe = "Ошибка запроса; подробности скрыты"
         self.set_setting("last_error", safe[:240], reload_settings=True)
         self._record("Ошибка", "-", safe[:200], "ERROR")
+
+    # ---------- Menu context diagnostics ----------
+    def _debug_menu_context(self, context):
+        try:
+            ctx = context if isinstance(context, dict) else {}
+            lines = ["Диагностика контекста меню", "Тип контекста: " + type(context).__name__]
+            lines.append("Ключи: " + (", ".join(sorted(map(str, ctx.keys()))) or "нет"))
+            for key, value in ctx.items():
+                name = str(key)
+                if name.lower() in ("dialog_id", "chatid", "userid", "account", "peer_id", "peerid"):
+                    lines.append(name + " = " + str(value)[:80] + " (" + type(value).__name__ + ")")
+                elif name in ("chat", "chatFull", "user", "userFull", "message", "fragment", "context"):
+                    fields = []
+                    if isinstance(value, dict): fields = list(value.keys())[:25]
+                    elif value is not None:
+                        try: fields = [x for x in dir(value) if any(t in x.lower() for t in ("id", "chat", "dialog", "peer"))][:25]
+                        except Exception: pass
+                    lines.append(name + ": " + type(value).__name__ + (", поля/методы: " + ", ".join(map(str, fields)) if fields else ""))
+            result = "\n".join(lines)[:1800]
+            self.set_setting("last_error", result, reload_settings=True)
+            self.logger.info("DeepReply menu diagnostic: %s", result)
+            self._show_menu_result("Диагностика записана. Открой настройки → Диагностика.", False)
+        except Exception as exc:
+            self.set_setting("last_error", "Ошибка диагностики: " + type(exc).__name__ + ": " + str(exc)[:180], reload_settings=True)
+            self._show_menu_result("Не удалось выполнить диагностику.", True)
 
     # ---------- Chat menu allowlists ----------
     def _context_chat(self, context):
