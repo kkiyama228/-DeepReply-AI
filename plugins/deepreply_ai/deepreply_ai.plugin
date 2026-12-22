@@ -20,15 +20,15 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.5.7"
+__version__ = "0.6.0"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
 __requirements__ = ["requests"]
 __category__ = ["integrations", "chats", "tools"]
 
-API_URL = "https://api.deepseek.com/chat/completions"
-MODEL = "deepseek-flash"
+API_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
+MODEL = "gemini-3.8-flash"
 AI_LABEL = "🤖 AI-ответ DeepReply:\n"
 MAX_INPUT_CHARS = 5000
 MAX_REPLY_CHARS = 900
@@ -77,13 +77,13 @@ class DeepReplyAIPlugin(BasePlugin):
         ))
         self.add_menu_item(MenuItemData(
             menu_type=MenuItemType.CHAT_ACTION_MENU,
-            text="DeepReply: проверить DeepSeek API",
+            text="DeepReply: проверить Gemini API",
             on_click=self._test_api,
             icon="msg_check",
             subtext="Запускает отдельную проверку подключения",
             priority=7,
         ))
-        self.logger.info("DeepReply AI 0.5.7 loaded; independent background workers registered")
+        self.logger.info("DeepReply AI 0.6.0 loaded; independent background workers registered")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -103,13 +103,13 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="История входящих и отправленных сообщений", icon="msg_recent", create_sub_fragment=self._history_page),
             Text(text="Диагностика и проверка API", icon="msg_info", create_sub_fragment=self._diagnostics_page),
             Divider(),
-            Text(text="Важно: история хранится локально на устройстве. В DeepSeek отправляется текст сообщения, на которое включён автоответ. Не используй это в конфиденциальных переписках.", red=True),
+            Text(text="Важно: история хранится локально на устройстве. В Google Gemini отправляется текст сообщения, на которое включён автоответ. Не используй это в конфиденциальных переписках.", red=True),
         ]
 
     def _connection_page(self):
         return [
             Header(text="ПОДКЛЮЧЕНИЕ DEEPSEEK"),
-            Input(key="api_key", text="API-ключ DeepSeek", default="", subtext="Хранится в настройках приложения. Не отправляй ключ никому и не добавляй его в GitHub."),
+            Input(key="api_key", text="API-ключ Google Gemini", default="", subtext="Хранится в настройках приложения. Не отправляй ключ никому и не добавляй его в GitHub."),
             Text(text="Модель: " + MODEL),
             Text(text="Проверить подключение", icon="msg_check", on_click=self._test_api),
             Text(text=str(self.get_setting("last_api_status", "Проверка ещё не запускалась"))),
@@ -178,9 +178,9 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Статус автоответа: " + str(self.get_setting("last_reply_status", "Ожидает входящего сообщения"))),
             Text(text="Последняя ошибка: " + str(self.get_setting("last_error", "Ошибок пока не записано"))),
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
-            Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
-            Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.5.7"),
+            Text(text="Проверить Gemini API", icon="msg_check", on_click=self._test_api),
+            Text(text="Проверка выполняет короткий запрос генерации в Google Gemini; ключ не записывается в журнал."),
+            Text(text="Версия плагина: 0.6.0"),
         ]
 
     # ---------- Local data ----------
@@ -580,36 +580,24 @@ class DeepReplyAIPlugin(BasePlugin):
         api_key = str(self.get_setting("api_key", "") or "").strip()
         if not api_key:
             self.set_setting("last_api_status", "Сначала добавь API-ключ", reload_settings=True)
-            self._show_menu_result("Сначала добавь API-ключ DeepSeek.", True)
+            self._show_menu_result("Сначала добавь API-ключ Google Gemini.", True)
             return
         self.set_setting("last_api_status", "Проверка запущена для " + MODEL + "…", reload_settings=True)
-        self._show_menu_result("Проверка DeepSeek запущена в отдельном потоке…")
+        self._show_menu_result("Проверка Gemini запущена в отдельном потоке…")
         self.logger.info("DeepReply: API test requested; starting independent worker")
         self._start_background(self._perform_api_test, (api_key,), task_name="api-test")
 
     def _perform_api_test(self, api_key):
         try:
-            response = requests.post(
-                API_URL,
-                headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
-                json={
-                    "model": MODEL,
-                    "messages": [{"role": "user", "content": "Ответь одним словом: OK"}],
-                    "stream": False,
-                    "max_tokens": 16,
-                    "thinking": {"type": "disabled"},
-                },
-                timeout=(8, 25),
+            self._ask_gemini(
+                api_key,
+                [{"role": "user", "content": "Ответь одним словом: OK"}],
+                max_tokens=16,
             )
-            response.raise_for_status()
-            payload = response.json()
-            answer = str(payload["choices"][0]["message"].get("content") or "").strip()
-            if not answer:
-                raise RuntimeError("API вернул пустой ответ")
-            status = "Генерация работает • " + MODEL + " • HTTP " + str(response.status_code)
+            status = "Генерация работает • " + MODEL
             self.set_setting("last_api_status", status, reload_settings=True)
-            self.logger.info("DeepReply: live model test succeeded")
-            self._show_menu_result("DeepSeek отвечает. " + MODEL)
+            self.logger.info("DeepReply: live Gemini test succeeded")
+            self._show_menu_result("Gemini отвечает. " + MODEL)
         except Exception as exc:
             detail = str(exc)
             response = getattr(exc, "response", None)
@@ -619,12 +607,12 @@ class DeepReplyAIPlugin(BasePlugin):
                     detail = str(body.get("error", {}).get("message") or ("HTTP " + str(response.status_code)))
                 except Exception:
                     detail = "HTTP " + str(response.status_code)
-            if "Bearer " in detail:
-                detail = "Ошибка запроса; подробности скрыты"
+            if api_key:
+                detail = detail.replace(api_key, "[скрытый ключ]")
             status = "Ошибка проверки: " + detail[:180]
             self.set_setting("last_api_status", status, reload_settings=True)
-            self.logger.exception("DeepReply: live model test failed")
-            self._show_menu_result("Проверка DeepSeek не прошла: " + detail[:120], True)
+            self.logger.exception("DeepReply: live Gemini test failed")
+            self._show_menu_result("Проверка Gemini не прошла: " + detail[:120], True)
 
     def _extract_private_peer(self, message):
         # Private chats have a positive dialog_id / PeerUser.user_id.
@@ -735,7 +723,7 @@ class DeepReplyAIPlugin(BasePlugin):
 
             api_key = str(self.get_setting("api_key", "") or "").strip()
             if not api_key:
-                self._set_reply_status("Входящее записано в историю, но API-ключ DeepSeek не добавлен.")
+                self._set_reply_status("Входящее записано в историю, но API-ключ Google Gemini не добавлен.")
                 return HookResult()
 
             now = time.time()
@@ -746,7 +734,7 @@ class DeepReplyAIPlugin(BasePlugin):
                 return HookResult()
 
             self._last_reply_at[(account, peer_id)] = now
-            self._set_reply_status("Входящее сообщение записано; отправляю запрос в DeepSeek…")
+            self._set_reply_status("Входящее сообщение записано; отправляю запрос в Gemini…")
             delay_index = int(self.get_setting("reply_delay", 1) or 0)
             delay_seconds = [0, 3, 5, 10][max(0, min(3, delay_index))]
             self._start_background(
@@ -830,22 +818,44 @@ class DeepReplyAIPlugin(BasePlugin):
             self.logger.exception("DeepReply: failed to inspect %s", container_name)
         return HookResult()
 
-    def _ask_deepseek(self, api_key, messages, max_tokens=260):
+    def _ask_gemini(self, api_key, messages, max_tokens=260):
+        system_text = ""
+        contents = []
+        for message in messages:
+            role = str(message.get("role", "user")).lower()
+            content = str(message.get("content", "") or "")
+            if role == "system":
+                system_text = content
+            elif role in ("user", "assistant"):
+                contents.append({
+                    "role": "model" if role == "assistant" else "user",
+                    "parts": [{"text": content}],
+                })
+        if not contents:
+            raise RuntimeError("Для Gemini не найдено пользовательское сообщение")
+        payload = {
+            "contents": contents,
+            "generationConfig": {"maxOutputTokens": max(16, int(max_tokens))},
+        }
+        if system_text:
+            payload["systemInstruction"] = {"parts": [{"text": system_text}]}
         response = requests.post(
-            API_URL,
-            headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
-            json={
-                "model": MODEL,
-                "messages": messages,
-                "stream": False,
-                "max_tokens": max_tokens,
-                "thinking": {"type": "disabled"},
-            },
-            timeout=(10, 35),
+            API_URL + MODEL + ":generateContent",
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json=payload,
+            timeout=(10, 45),
         )
         response.raise_for_status()
-        payload = response.json()
-        return str(payload["choices"][0]["message"].get("content") or "").strip()
+        result = response.json()
+        candidates = result.get("candidates") or []
+        if not candidates:
+            feedback = result.get("promptFeedback") or {}
+            raise RuntimeError("Gemini: " + str(feedback.get("blockReason") or "пустой ответ"))
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        answer = "\n".join(str(part.get("text", "")) for part in parts if part.get("text")).strip()
+        if not answer:
+            raise RuntimeError("Gemini не вернул текст: " + str(candidates[0].get("finishReason", "unknown")))
+        return answer
 
     def _generate_and_send(self, account, peer_id, body, api_key):
         try:
@@ -863,13 +873,13 @@ class DeepReplyAIPlugin(BasePlugin):
                 "Не запрашивай пароли, коды входа или платёжные данные. "
                 "Отвечай кратко и на языке собеседника. " + styles[max(0, min(2, style_index))]
             )
-            answer = self._ask_deepseek(api_key, [
+            answer = self._ask_gemini(api_key, [
                 {"role": "system", "content": prompt},
                 {"role": "user", "content": body},
             ], max_tokens=limits[max(0, min(2, length_index))])
             if not answer:
                 self._record("Ответ ИИ", peer_id, "Пустой ответ от модели", "ошибка")
-                self._set_reply_status("DeepSeek вернул пустой ответ.")
+                self._set_reply_status("Gemini вернул пустой ответ.")
                 return
             answer = answer[:MAX_REPLY_CHARS]
             self.client(account).send_text(peer_id, AI_LABEL + answer)
@@ -918,7 +928,7 @@ class DeepReplyAIPlugin(BasePlugin):
             peer_id = int(peer_key)
             length_index = int(self.get_setting("post_length", 0) or 0)
             length_text = "1–2 коротких предложения" if length_index == 0 else "2–4 коротких предложения"
-            answer = self._ask_deepseek(api_key, [
+            answer = self._ask_gemini(api_key, [
                 {"role": "system", "content": (
                     "Ты пишешь короткий пост для Telegram-канала. Сам выбери безопасную "
                     "интересную тему из технологий, науки, культуры, игр, истории или "
