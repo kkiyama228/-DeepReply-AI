@@ -8,9 +8,9 @@
     {
       "id": "deepreply_ai",
       "name": "DeepReply AI",
-      "description": "AI replies with allowlists, local history and diagnostics.",
+      "description": "AI replies with Gemini or Qwen, allowlists, local history and diagnostics.",
       "author": "kkiyama228",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "icon": "exteraPlugins/1",
       "app_version": ">=12.5.1",
       "sdk_version": ">=1.4.5.0",
@@ -21,9 +21,9 @@
         "tools"
       ],
       "file": "plugins/deepreply_ai/deepreply_ai.plugin",
-      "sha256": "a910b8e29c7710f75d8b6e43788e96dcca46b688008bd456bd6a4e0d3528d78c",
-      "size": 51347,
-      "updated_at": "2026-12-22T11:35:00Z"
+      "sha256": "d09a2f2126d0a9ad061b00532618efd6aa151ff7ee0bb198bf3931894b38c3e5",
+      "size": 54171,
+      "updated_at": "2026-12-22T16:00:00Z"
     }
   ]
 }
