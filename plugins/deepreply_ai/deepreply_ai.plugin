@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.4.8"
+__version__ = "0.4.9"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -70,7 +70,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.4.8 loaded")
+        self.logger.info("DeepReply AI 0.4.9 loaded")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -166,7 +166,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.4.8"),
+            Text(text="Версия плагина: 0.4.9"),
         ]
 
     # ---------- Local data ----------
@@ -311,6 +311,31 @@ class DeepReplyAIPlugin(BasePlugin):
             self._show_menu_result("Ошибка диагностики: " + type(exc).__name__, True)
 
     # ---------- Chat menu allowlists ----------
+    def _coerce_peer_id(self, value):
+        """Convert Python/Java numeric wrappers and dialog ID values to int."""
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            return int(value)
+        except Exception:
+            pass
+        for method_name in ("longValue", "intValue", "getValue"):
+            try:
+                method = getattr(value, method_name, None)
+                if callable(method):
+                    converted = method()
+                    if converted is not None:
+                        return int(converted)
+            except Exception:
+                pass
+        try:
+            text = str(value).strip()
+            if text and text.lstrip("-").isdigit():
+                return int(text)
+        except Exception:
+            pass
+        return None
+
     def _context_chat(self, context):
         nested = self._context_get(context, "context")
         chat = self._context_get(context, "chat") or self._context_get(nested, "chat")
@@ -320,42 +345,45 @@ class DeepReplyAIPlugin(BasePlugin):
                      self._context_get(nested, "chat_full"))
         if chat is None and chat_full is not None:
             chat = self._read_object_value(chat_full, "chat")
-        raw_id = None
+
+        # dialog_id is the canonical exteraGram menu-context field.
+        peer_id = None
         for source in (context, nested):
+            if source is None:
+                continue
             for key in ("dialog_id", "dialogId", "chatId", "chat_id",
                         "peer_id", "peerId", "userId", "user_id"):
-                raw_id = self._context_get(source, key)
-                if raw_id is not None:
+                peer_id = self._coerce_peer_id(self._context_get(source, key))
+                if peer_id not in (None, 0):
                     break
-            if raw_id is not None:
+            if peer_id not in (None, 0):
                 break
+
         message = self._context_get(context, "message") or self._context_get(nested, "message")
-        if raw_id is None and message is not None:
+        if peer_id in (None, 0) and message is not None:
             peer = self._read_object_value(message, "peer_id", "peerId")
-            if peer is not None:
-                raw_id = self._read_object_value(peer, "user_id", "userId", "chat_id",
-                                                 "chatId", "channel_id", "channelId")
-        if raw_id is None and chat is not None:
-            raw_id = self._read_object_value(chat, "id", "chat_id", "chatId")
-        try:
-            peer_id = int(raw_id) if raw_id is not None else None
-        except Exception:
-            peer_id = None
+            for name in ("user_id", "userId", "chat_id", "chatId", "channel_id", "channelId"):
+                peer_id = self._coerce_peer_id(self._read_object_value(peer, name))
+                if peer_id not in (None, 0):
+                    break
+
+        if peer_id in (None, 0) and chat is not None:
+            peer_id = self._coerce_peer_id(self._read_object_value(chat, "id", "chat_id", "chatId"))
+
         if chat is None and peer_id not in (None, 0):
             try:
-                account = int(self._context_get(context, "account", 0) or 0)
+                account = self._coerce_peer_id(self._context_get(context, "account", 0)) or 0
                 controller = get_messages_controller(account)
                 if controller is not None:
-                    chat = controller.getChat(abs(peer_id))
+                    cache_id = abs(peer_id)
+                    chat = controller.getChat(cache_id)
                     if chat is None:
-                        chat = controller.getUser(abs(peer_id))
+                        chat = controller.getUser(cache_id)
             except Exception:
                 self.logger.exception("DeepReply: Telegram cache lookup failed")
-        if peer_id is None and chat is not None:
-            try:
-                peer_id = int(self._read_object_value(chat, "id", "chat_id", "chatId") or 0)
-            except Exception:
-                peer_id = None
+
+        if peer_id in (None, 0) and chat is not None:
+            peer_id = self._coerce_peer_id(self._read_object_value(chat, "id", "chat_id", "chatId"))
         return peer_id, chat
 
     def _show_menu_result(self, message, error=False):
