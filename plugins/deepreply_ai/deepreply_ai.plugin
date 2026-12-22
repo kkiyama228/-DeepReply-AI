@@ -11,14 +11,14 @@ import requests
 
 from base_plugin import BasePlugin, HookResult, MenuItemData, MenuItemType
 from ui.settings import Header, Divider, Input, Selector, Switch, Text
-from client_utils import GLOBAL_QUEUE, run_on_queue
+from client_utils import GLOBAL_QUEUE, run_on_queue, get_messages_controller
 from file_utils import ensure_dir_exists, get_plugins_dir, read_file, write_file
 
 __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -213,30 +213,42 @@ class DeepReplyAIPlugin(BasePlugin):
 
     # ---------- Chat menu allowlists ----------
     def _context_chat(self, context):
-        chat = context.get("chat") if isinstance(context, dict) else None
-        raw_id = context.get("chatId") if isinstance(context, dict) else None
-        if raw_id is None and isinstance(context, dict):
+        if not isinstance(context, dict):
+            return None, None
+        chat = context.get("chat") or context.get("chatFull")
+        raw_id = context.get("chatId")
+        if raw_id is None:
             raw_id = context.get("dialog_id")
         if raw_id is None and chat is not None:
             raw_id = getattr(chat, "id", None)
-        if raw_id is None:
-            return None, chat
         try:
-            peer_id = int(raw_id)
-            return peer_id, chat
+            peer_id = int(raw_id) if raw_id is not None else None
         except Exception:
-            return None, chat
+            peer_id = None
+
+        # CHAT_ACTION_MENU may provide dialog_id without the Chat object.
+        # Resolve the chat through the account's MessagesController.
+        if chat is None and peer_id is not None:
+            try:
+                account = int(context.get("account", 0) or 0)
+                controller = get_messages_controller(account)
+                chat = controller.getChat(abs(peer_id)) if controller is not None else None
+            except Exception:
+                self.logger.exception("DeepReply: failed to resolve chat from dialog_id=%s", peer_id)
+        return peer_id, chat
 
     def _toggle_channel_from_menu(self, context):
         try:
             peer_id, chat = self._context_chat(context or {})
             if peer_id is None or chat is None:
-                self.logger.warning("DeepReply: channel menu context missing chat/chatId; keys=%s", list((context or {}).keys()))
+                self.set_setting("last_error", "Не удалось определить канал из меню. Проверь журнал плагина.", reload_settings=True)
+                self.logger.warning("DeepReply: channel context unresolved; peer_id=%s keys=%s", peer_id, list((context or {}).keys()))
                 return
             is_broadcast = bool(getattr(chat, "broadcast", False))
             is_megagroup = bool(getattr(chat, "megagroup", False))
             if not is_broadcast or is_megagroup:
-                self.logger.warning("DeepReply: current chat is not a broadcast channel")
+                self.set_setting("last_error", "Это не вещательный канал. Группы и супергруппы добавлять нельзя.", reload_settings=True)
+                self.logger.warning("DeepReply: current chat is not a broadcast channel; id=%s", peer_id)
                 return
             if peer_id > 0:
                 peer_id = -peer_id
@@ -253,6 +265,7 @@ class DeepReplyAIPlugin(BasePlugin):
                 channels[key] = {"title": title, "account": int((context or {}).get("account", 0) or 0)}
                 self.logger.info("DeepReply: channel added to allowlist: %s", title)
             self._save_json_setting("allowed_channels_json", channels)
+            self.set_setting("last_error", "Канал добавлен в список публикаций: " + str(getattr(chat, "title", "Канал")) if key in channels else "Канал удалён из списка публикаций", reload_settings=True)
             self._post_job_started = False
         except Exception:
             self.logger.exception("DeepReply: could not update channel allowlist")
