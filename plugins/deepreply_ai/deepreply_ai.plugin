@@ -5,6 +5,7 @@
 import json
 import os
 import time
+import threading
 from typing import Any, List
 
 import requests
@@ -19,7 +20,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.5.6"
+__version__ = "0.5.7"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -74,7 +75,15 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.5.6 loaded; TypeMap-aware menu context registered")
+        self.add_menu_item(MenuItemData(
+            menu_type=MenuItemType.CHAT_ACTION_MENU,
+            text="DeepReply: проверить DeepSeek API",
+            on_click=self._test_api,
+            icon="msg_check",
+            subtext="Запускает отдельную проверку подключения",
+            priority=7,
+        ))
+        self.logger.info("DeepReply AI 0.5.7 loaded; independent background workers registered")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -171,7 +180,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.5.6"),
+            Text(text="Версия плагина: 0.5.7"),
         ]
 
     # ---------- Local data ----------
@@ -542,16 +551,41 @@ class DeepReplyAIPlugin(BasePlugin):
         self._post_job_started = False
 
     # ---------- API and message processing ----------
+    def _start_background(self, target, args=(), delay_seconds=0, task_name="worker"):
+        """Run network work outside GLOBAL_QUEUE so a stalled UI queue cannot block it."""
+        def runner():
+            try:
+                if delay_seconds:
+                    time.sleep(max(0, float(delay_seconds)))
+                target(*args)
+            except Exception as exc:
+                self.logger.exception("DeepReply background task %s failed", task_name)
+                try:
+                    self._set_error("Фоновая задача " + task_name + ": " + type(exc).__name__)
+                    self._set_reply_status("Ошибка фоновой задачи: " + task_name)
+                except Exception:
+                    pass
+
+        try:
+            worker = threading.Thread(target=runner, name="DeepReply-" + str(task_name), daemon=True)
+            worker.start()
+            return True
+        except Exception as exc:
+            self.logger.exception("DeepReply could not start background task %s", task_name)
+            self._set_error("Не удалось запустить " + task_name + ": " + type(exc).__name__)
+            self._set_reply_status("Не удалось запустить фоновую задачу: " + task_name)
+            return False
+
     def _test_api(self, view=None):
         api_key = str(self.get_setting("api_key", "") or "").strip()
         if not api_key:
             self.set_setting("last_api_status", "Сначала добавь API-ключ", reload_settings=True)
             self._show_menu_result("Сначала добавь API-ключ DeepSeek.", True)
             return
-        self.set_setting("last_api_status", "Проверяю доступность модели " + MODEL + "…", reload_settings=True)
-        self._show_menu_result("Проверяю ключ и генерацию ответа…")
-        # Network calls must not block the Android settings screen.
-        run_on_queue(lambda: self._perform_api_test(api_key), GLOBAL_QUEUE)
+        self.set_setting("last_api_status", "Проверка запущена для " + MODEL + "…", reload_settings=True)
+        self._show_menu_result("Проверка DeepSeek запущена в отдельном потоке…")
+        self.logger.info("DeepReply: API test requested; starting independent worker")
+        self._start_background(self._perform_api_test, (api_key,), task_name="api-test")
 
     def _perform_api_test(self, api_key):
         try:
@@ -715,10 +749,11 @@ class DeepReplyAIPlugin(BasePlugin):
             self._set_reply_status("Входящее сообщение записано; отправляю запрос в DeepSeek…")
             delay_index = int(self.get_setting("reply_delay", 1) or 0)
             delay_seconds = [0, 3, 5, 10][max(0, min(3, delay_index))]
-            run_on_queue(
-                lambda: self._generate_and_send(account, peer_id, body, api_key),
-                GLOBAL_QUEUE,
-                delay_seconds * 1000,
+            self._start_background(
+                self._generate_and_send,
+                (account, peer_id, body, api_key),
+                delay_seconds,
+                "auto-reply",
             )
         except Exception as exc:
             self._set_reply_status("Ошибка обработки входящего сообщения: " + type(exc).__name__)
