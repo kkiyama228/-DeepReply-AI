@@ -20,7 +20,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.8.0"
+__version__ = "0.8.1"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -88,7 +88,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Запускает отдельную проверку подключения",
             priority=7,
         ))
-        self.logger.info("DeepReply AI 0.8.0 loaded; Gemini, Qwen and Groq providers available")
+        self.logger.info("DeepReply AI 0.8.1 loaded; Gemini, Qwen and Groq providers available")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -193,7 +193,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить API выбранного ИИ", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка выполняет короткий запрос к выбранному провайдеру; API-ключ не записывается в журнал."),
-            Text(text="Версия плагина: 0.8.0"),
+            Text(text="Версия плагина: 0.8.1"),
         ]
 
     # ---------- Local data ----------
@@ -914,6 +914,8 @@ class DeepReplyAIPlugin(BasePlugin):
         return answer
 
     def _ask_groq(self, api_key, messages, max_tokens=260):
+        # GPT-OSS spends part of its completion budget on reasoning.
+        # Keep enough headroom so short chat replies are not cut off before content.
         payload = {
             "model": GROQ_MODEL,
             "messages": [
@@ -922,7 +924,9 @@ class DeepReplyAIPlugin(BasePlugin):
                 for item in messages
                 if str(item.get("role", "user")).lower() in ("system", "user", "assistant")
             ],
-            "max_completion_tokens": max(16, int(max_tokens)),
+            "max_completion_tokens": max(1024, int(max_tokens) + 768),
+            "include_reasoning": False,
+            "reasoning_effort": "low",
             "stream": False,
         }
         if not payload["messages"]:
@@ -931,16 +935,21 @@ class DeepReplyAIPlugin(BasePlugin):
             GROQ_API_URL,
             headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
             json=payload,
-            timeout=(10, 45),
+            timeout=(10, 60),
         )
         response.raise_for_status()
         result = response.json()
         choices = result.get("choices") or []
         if not choices:
             raise RuntimeError("Groq: API вернул пустой список ответов")
-        answer = str((choices[0].get("message") or {}).get("content") or "").strip()
+        choice = choices[0] or {}
+        message = choice.get("message") or {}
+        answer = str(message.get("content") or "").strip()
         if not answer:
-            raise RuntimeError("Groq не вернул текст ответа")
+            finish_reason = str(choice.get("finish_reason") or "не указан")
+            if message.get("reasoning"):
+                raise RuntimeError("Groq вернул только reasoning без текста ответа (finish_reason=" + finish_reason + ")")
+            raise RuntimeError("Groq не вернул текст ответа (finish_reason=" + finish_reason + ")")
         return answer
 
     def _ask_ai(self, provider, api_key, messages, max_tokens=260):
