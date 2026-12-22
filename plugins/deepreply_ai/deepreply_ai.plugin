@@ -20,7 +20,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -31,7 +31,9 @@ API_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
 MODEL = "gemini-3.8-flash"
 QWEN_API_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"
 QWEN_MODEL = "qwen-plus"
-PROVIDERS = ["Google Gemini", "Qwen"]
+GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODEL = "openai/gpt-oss-120b"
+PROVIDERS = ["Google Gemini", "Qwen", "Groq"]
 AI_LABEL = "🤖 AI-ответ DeepReply:\n"
 MAX_INPUT_CHARS = 5000
 MAX_REPLY_CHARS = 900
@@ -86,7 +88,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Запускает отдельную проверку подключения",
             priority=7,
         ))
-        self.logger.info("DeepReply AI 0.7.0 loaded; Gemini and Qwen providers available")
+        self.logger.info("DeepReply AI 0.8.0 loaded; Gemini, Qwen and Groq providers available")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -119,6 +121,9 @@ class DeepReplyAIPlugin(BasePlugin):
             Divider(text="Qwen от Alibaba Cloud"),
             Input(key="qwen_api_key", text="API-ключ Qwen", default="", subtext="Ключ Model Studio для региона Singapore. Не публикуй его."),
             Text(text="Модель Qwen: " + QWEN_MODEL),
+            Divider(text="Groq"),
+            Input(key="groq_api_key", text="API-ключ Groq", default="", subtext="Ключ GroqCloud. Не отправляй его в чаты и не публикуй."),
+            Text(text="Модель Groq: " + GROQ_MODEL),
             Text(text="Проверить подключение выбранного ИИ", icon="msg_check", on_click=self._test_api),
             Text(text=str(self.get_setting("last_api_status", "Проверка ещё не запускалась"))),
         ]
@@ -188,7 +193,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить API выбранного ИИ", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка выполняет короткий запрос к выбранному провайдеру; API-ключ не записывается в журнал."),
-            Text(text="Версия плагина: 0.7.0"),
+            Text(text="Версия плагина: 0.8.0"),
         ]
 
     # ---------- Local data ----------
@@ -585,17 +590,22 @@ class DeepReplyAIPlugin(BasePlugin):
             return False
 
     def _get_provider_credentials(self):
-        provider = "qwen" if int(self.get_setting("ai_provider", 0) or 0) == 1 else "gemini"
-        key_name = "qwen_api_key" if provider == "qwen" else "api_key"
+        selected = int(self.get_setting("ai_provider", 0) or 0)
+        if selected == 1:
+            provider, key_name = "qwen", "qwen_api_key"
+        elif selected == 2:
+            provider, key_name = "groq", "groq_api_key"
+        else:
+            provider, key_name = "gemini", "api_key"
         return provider, str(self.get_setting(key_name, "") or "").strip()
 
     def _provider_label(self, provider):
-        return "Qwen" if provider == "qwen" else "Google Gemini"
+        return {"qwen": "Qwen", "groq": "Groq"}.get(provider, "Google Gemini")
 
     def _test_api(self, view=None):
         provider, api_key = self._get_provider_credentials()
         label = self._provider_label(provider)
-        model = QWEN_MODEL if provider == "qwen" else MODEL
+        model = QWEN_MODEL if provider == "qwen" else (GROQ_MODEL if provider == "groq" else MODEL)
         if not api_key:
             self.set_setting("last_api_status", "Сначала добавь API-ключ " + label, reload_settings=True)
             self._show_menu_result("Сначала добавь API-ключ " + label + ".", True)
@@ -607,7 +617,7 @@ class DeepReplyAIPlugin(BasePlugin):
 
     def _perform_api_test(self, provider, api_key):
         label = self._provider_label(provider)
-        model = QWEN_MODEL if provider == "qwen" else MODEL
+        model = QWEN_MODEL if provider == "qwen" else (GROQ_MODEL if provider == "groq" else MODEL)
         try:
             self._ask_ai(provider, api_key, [{"role": "user", "content": "Ответь одним словом: OK"}], max_tokens=16)
             status = "Генерация работает • " + label + " / " + model
@@ -903,9 +913,41 @@ class DeepReplyAIPlugin(BasePlugin):
             raise RuntimeError("Qwen не вернул текст ответа")
         return answer
 
+    def _ask_groq(self, api_key, messages, max_tokens=260):
+        payload = {
+            "model": GROQ_MODEL,
+            "messages": [
+                {"role": str(item.get("role", "user")).lower(),
+                 "content": str(item.get("content", "") or "")}
+                for item in messages
+                if str(item.get("role", "user")).lower() in ("system", "user", "assistant")
+            ],
+            "max_completion_tokens": max(16, int(max_tokens)),
+            "stream": False,
+        }
+        if not payload["messages"]:
+            raise RuntimeError("Для Groq не найдено сообщений")
+        response = requests.post(
+            GROQ_API_URL,
+            headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+            json=payload,
+            timeout=(10, 45),
+        )
+        response.raise_for_status()
+        result = response.json()
+        choices = result.get("choices") or []
+        if not choices:
+            raise RuntimeError("Groq: API вернул пустой список ответов")
+        answer = str((choices[0].get("message") or {}).get("content") or "").strip()
+        if not answer:
+            raise RuntimeError("Groq не вернул текст ответа")
+        return answer
+
     def _ask_ai(self, provider, api_key, messages, max_tokens=260):
         if provider == "qwen":
             return self._ask_qwen(api_key, messages, max_tokens=max_tokens)
+        if provider == "groq":
+            return self._ask_groq(api_key, messages, max_tokens=max_tokens)
         return self._ask_gemini(api_key, messages, max_tokens=max_tokens)
 
     def _generate_and_send(self, account, peer_id, body, provider, api_key):
