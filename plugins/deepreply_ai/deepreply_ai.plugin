@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.4.9"
+__version__ = "0.5.0"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -70,7 +70,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.4.9 loaded")
+        self.logger.info("DeepReply AI 0.5.0 loaded")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -162,11 +162,12 @@ class DeepReplyAIPlugin(BasePlugin):
     def _diagnostics_page(self):
         return [
             Header(text="ДИАГНОСТИКА"),
-            Text(text="Последний статус: " + str(self.get_setting("last_error", "Ошибок пока не записано"))),
+            Text(text="Статус автоответа: " + str(self.get_setting("last_reply_status", "Ожидает входящего сообщения"))),
+            Text(text="Последняя ошибка: " + str(self.get_setting("last_error", "Ошибок пока не записано"))),
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.4.9"),
+            Text(text="Версия плагина: 0.5.0"),
         ]
 
     # ---------- Local data ----------
@@ -536,28 +537,63 @@ class DeepReplyAIPlugin(BasePlugin):
             self._show_menu_result("Проверка DeepSeek не прошла: " + detail[:120], True)
 
     def _extract_private_peer(self, message):
+        # exteraGram exposes the canonical dialog identifier on MessageObject.
+        # For a private dialog it is the positive user ID; group/channel IDs
+        # are not accepted by this private-auto-reply feature.
+        dialog_id = self._coerce_peer_id(getattr(message, "dialog_id", None))
+        if dialog_id is not None and dialog_id > 0:
+            return dialog_id
+
         peer = getattr(message, "peer_id", None)
-        user_id = int(getattr(peer, "user_id", 0) or 0) if peer is not None else 0
-        if user_id > 0:
+        user_id = self._coerce_peer_id(
+            self._read_object_value(peer, "user_id", "userId")
+        )
+        if user_id is not None and user_id > 0:
             return user_id
+
+        # Some builds expose the dialog ID only on the nested message owner.
+        owner = getattr(message, "messageOwner", None)
+        dialog_id = self._coerce_peer_id(getattr(owner, "dialog_id", None))
+        if dialog_id is not None and dialog_id > 0:
+            return dialog_id
         return 0
+
+    def _set_reply_status(self, status):
+        try:
+            self.set_setting("last_reply_status", str(status)[:220], reload_settings=False)
+        except Exception:
+            self.logger.exception("DeepReply: could not store reply status")
 
     def on_update_hook(self, update_name: str, account: int, update: Any) -> HookResult:
         if update_name != "TL_updateNewMessage" or not self.get_setting("enabled", False):
             return HookResult()
         try:
             message = getattr(update, "message", None)
-            if message is None or bool(getattr(message, "out", False)):
+            if message is None:
+                self._set_reply_status("Пропуск: в обновлении нет объекта message.")
                 return HookResult()
+            if bool(getattr(message, "out", False)):
+                return HookResult()
+
             peer_id = self._extract_private_peer(message)
             if peer_id <= 0:
+                self._set_reply_status("Входящее обновление получено, но dialog_id личного чата не распознан.")
                 return HookResult()
+
             chats = self._read_json_setting("allowed_chats_json", {})
-            if self.get_setting("reply_allowlist_only", False) and str(peer_id) not in chats:
+            allowlist_only = bool(self.get_setting("reply_allowlist_only", True))
+            if allowlist_only and str(peer_id) not in chats:
+                self._set_reply_status("Сообщение получено, но этот личный чат не находится в списке разрешённых.")
                 return HookResult()
+
             body = str(getattr(message, "message", "") or "").strip()
-            if not body or len(body) > MAX_INPUT_CHARS:
+            if not body:
+                self._set_reply_status("Сообщение пропущено: оно пустое или содержит только медиа.")
                 return HookResult()
+            if len(body) > MAX_INPUT_CHARS:
+                self._set_reply_status("Сообщение пропущено: превышен лимит длины.")
+                return HookResult()
+
             message_id = int(getattr(message, "id", 0) or 0)
             seen = getattr(self, "_seen", None)
             if seen is None:
@@ -571,20 +607,30 @@ class DeepReplyAIPlugin(BasePlugin):
                 if len(seen) > 2000:
                     seen.clear()
                     seen.add(key)
+
             api_key = str(self.get_setting("api_key", "") or "").strip()
             if not api_key:
-                self.logger.warning("DeepReply: API key missing")
+                self._set_reply_status("Автоответ не запущен: API-ключ DeepSeek не добавлен.")
                 return HookResult()
+
             now = time.time()
             cooldown = self._last_reply_at.get((account, peer_id), 0)
             if now - cooldown < 10:
+                self._set_reply_status("Автоответ пропущен: действует пауза между ответами в этом чате.")
                 return HookResult()
+
             self._last_reply_at[(account, peer_id)] = now
             self._record("Входящее", peer_id, body, "получено")
+            self._set_reply_status("Входящее сообщение принято; отправляю запрос в DeepSeek…")
             delay_index = int(self.get_setting("reply_delay", 1) or 0)
             delay_seconds = [0, 3, 5, 10][max(0, min(3, delay_index))]
-            run_on_queue(lambda: self._generate_and_send(account, peer_id, body, api_key), GLOBAL_QUEUE, delay_seconds * 1000)
-        except Exception:
+            run_on_queue(
+                lambda: self._generate_and_send(account, peer_id, body, api_key),
+                GLOBAL_QUEUE,
+                delay_seconds * 1000,
+            )
+        except Exception as exc:
+            self._set_reply_status("Ошибка обработки входящего сообщения: " + type(exc).__name__)
             self.logger.exception("DeepReply: failed to process incoming update")
         return HookResult()
 
@@ -627,12 +673,15 @@ class DeepReplyAIPlugin(BasePlugin):
             ], max_tokens=limits[max(0, min(2, length_index))])
             if not answer:
                 self._record("Ответ ИИ", peer_id, "Пустой ответ от модели", "ошибка")
+                self._set_reply_status("DeepSeek вернул пустой ответ.")
                 return
             answer = answer[:MAX_REPLY_CHARS]
             self.client(account).send_text(peer_id, AI_LABEL + answer)
             self._record("Ответ ИИ", peer_id, answer, "отправлено")
+            self._set_reply_status("Ответ ИИ отправлен в личный чат.")
         except Exception as exc:
             self._set_error("Не удалось создать или отправить ответ: " + str(exc))
+            self._set_reply_status("Ошибка генерации или отправки: " + type(exc).__name__ + ". Подробности в последней ошибке.")
             self.logger.exception("DeepReply: generation or sending failed")
 
     # ---------- Scheduled channel publication ----------
