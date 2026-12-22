@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -46,6 +46,7 @@ class DeepReplyAIPlugin(BasePlugin):
         ensure_dir_exists(self._data_dir)
         self._history = self._load_history()
         self.add_hook("TL_updateNewMessage")
+        self.add_hook("TL_updateShortMessage")
         self.add_hook("TL_updates")
         self.add_menu_item(MenuItemData(
             menu_type=MenuItemType.CHAT_ACTION_MENU,
@@ -168,7 +169,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.5.2"),
+            Text(text="Версия плагина: 0.5.3"),
         ]
 
     # ---------- Local data ----------
@@ -566,19 +567,31 @@ class DeepReplyAIPlugin(BasePlugin):
             self.logger.exception("DeepReply: could not store reply status")
 
     def on_update_hook(self, update_name: str, account: int, update: Any) -> HookResult:
-        if update_name != "TL_updateNewMessage" or not self.get_setting("enabled", False):
+        if update_name not in ("TL_updateNewMessage", "TL_updateShortMessage") or not self.get_setting("enabled", False):
             return HookResult()
         try:
-            message = getattr(update, "message", None)
-            if message is None:
-                self._set_reply_status("Пропуск: в обновлении нет объекта message.")
-                return HookResult()
-            if bool(getattr(message, "out", False)):
-                return HookResult()
+            if update_name == "TL_updateShortMessage":
+                # Telegram may deliver a private text as a short update,
+                # which carries user_id/message directly rather than MessageObject.
+                message = update
+                peer_id = self._coerce_peer_id(getattr(update, "user_id", None)) or 0
+                body_value = getattr(update, "message", "")
+                message_id = int(getattr(update, "id", 0) or 0)
+                is_outgoing = bool(getattr(update, "out", False))
+            else:
+                message = getattr(update, "message", None)
+                if message is None:
+                    self._set_reply_status("Пропуск: в обновлении нет объекта message.")
+                    return HookResult()
+                peer_id = self._extract_private_peer(message)
+                body_value = getattr(message, "message", "")
+                message_id = int(getattr(message, "id", 0) or 0)
+                is_outgoing = bool(getattr(message, "out", False))
 
-            peer_id = self._extract_private_peer(message)
+            if is_outgoing:
+                return HookResult()
             if peer_id <= 0:
-                self._set_reply_status("Входящее обновление получено, но dialog_id личного чата не распознан.")
+                self._set_reply_status("Входящее обновление получено, но ID личного чата не распознан.")
                 return HookResult()
 
             chats = self._read_json_setting("allowed_chats_json", {})
@@ -587,7 +600,7 @@ class DeepReplyAIPlugin(BasePlugin):
                 self._set_reply_status("Сообщение получено, но этот личный чат не находится в списке разрешённых.")
                 return HookResult()
 
-            body = str(getattr(message, "message", "") or "").strip()
+            body = str(body_value or "").strip()
             if not body:
                 self._set_reply_status("Сообщение пропущено: оно пустое или содержит только медиа.")
                 return HookResult()
@@ -595,7 +608,6 @@ class DeepReplyAIPlugin(BasePlugin):
                 self._set_reply_status("Сообщение пропущено: превышен лимит длины.")
                 return HookResult()
 
-            message_id = int(getattr(message, "id", 0) or 0)
             seen = getattr(self, "_seen", None)
             if seen is None:
                 self._seen = set()
