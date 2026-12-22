@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.5.5"
+__version__ = "0.5.6"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -74,7 +74,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.5.5 loaded; direct and combined update hooks registered")
+        self.logger.info("DeepReply AI 0.5.6 loaded; TypeMap-aware menu context registered")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -171,7 +171,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Для сбора данных открой меню чата и нажми «DeepReply: диагностика ID чата».", red=True),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.5.5"),
+            Text(text="Версия плагина: 0.5.6"),
         ]
 
     # ---------- Local data ----------
@@ -228,40 +228,72 @@ class DeepReplyAIPlugin(BasePlugin):
 
     # ---------- Menu context diagnostics ----------
     def _context_get(self, context, key, default=None):
-        """Read a known key directly from Python dicts or Java Map wrappers."""
+        """Read keys from Python dicts, Java maps and exteraGram TypeMap wrappers."""
         if context is None:
             return default
-        try:
-            if isinstance(context, dict):
-                value = context.get(key, default)
-            else:
-                getter = getattr(context, "get", None)
-                if not callable(getter):
-                    return default
-                value = getter(key)
+        if isinstance(context, dict):
+            value = context.get(key, default)
             return default if value is None else value
+        for method_name in ("get", "getOrDefault", "getValue"):
+            try:
+                getter = getattr(context, method_name, None)
+                if callable(getter):
+                    try:
+                        value = getter(key)
+                    except TypeError:
+                        value = getter(key, default)
+                    if value is not None:
+                        return value
+            except Exception:
+                pass
+        try:
+            value = context[key]
+            if value is not None:
+                return value
         except Exception:
-            return default
+            pass
+        try:
+            value = getattr(context, str(key), None)
+            if value is not None:
+                return value
+        except Exception:
+            pass
+        return default
 
     def _normalize_menu_context(self, value):
-        """Convert Python dicts and Java Map/HashMap objects to a safe Python dict."""
+        """Convert Python dict, Java Map or TypeMap-like values into a safe dict."""
         if isinstance(value, dict):
             return value
         if value is None:
             return {}
+        for keys_name in ("keySet", "keys"):
+            try:
+                keys_method = getattr(value, keys_name, None)
+                getter = getattr(value, "get", None)
+                if callable(keys_method) and callable(getter):
+                    result = {}
+                    for key in list(keys_method())[:100]:
+                        try:
+                            result[str(key)] = getter(key)
+                        except Exception:
+                            continue
+                    if result:
+                        return result
+            except Exception:
+                pass
         try:
-            key_set = getattr(value, "keySet", None)
-            java_get = getattr(value, "get", None)
-            if callable(key_set) and callable(java_get):
+            entries = getattr(value, "entrySet", None)
+            if callable(entries):
                 result = {}
-                for key in list(key_set())[:100]:
+                for entry in entries():
                     try:
-                        result[str(key)] = java_get(key)
+                        result[str(entry.getKey())] = entry.getValue()
                     except Exception:
                         continue
-                return result
+                if result:
+                    return result
         except Exception:
-            self.logger.exception("DeepReply: Java Map conversion failed")
+            pass
         try:
             items = getattr(value, "items", None)
             if callable(items):
@@ -317,20 +349,29 @@ class DeepReplyAIPlugin(BasePlugin):
 
     # ---------- Chat menu allowlists ----------
     def _coerce_peer_id(self, value):
-        """Convert Python/Java numeric wrappers and dialog ID values to int."""
+        """Convert numeric wrappers and Telegram user/chat objects to an integer ID."""
         if value is None or isinstance(value, bool):
             return None
         try:
             return int(value)
         except Exception:
             pass
-        for method_name in ("longValue", "intValue", "getValue"):
+        for method_name in ("longValue", "intValue", "getValue", "getId"):
             try:
                 method = getattr(value, method_name, None)
                 if callable(method):
                     converted = method()
-                    if converted is not None:
+                    if converted is not None and converted is not value:
                         return int(converted)
+            except Exception:
+                pass
+        for attr_name in ("id", "user_id", "userId", "dialog_id"):
+            try:
+                converted = getattr(value, attr_name, None)
+                if converted is not None and converted is not value:
+                    result = self._coerce_peer_id(converted)
+                    if result is not None:
+                        return result
             except Exception:
                 pass
         try:
@@ -343,17 +384,23 @@ class DeepReplyAIPlugin(BasePlugin):
 
     def _context_chat(self, context):
         nested = self._context_get(context, "context")
+        sources = (context, nested)
         chat = self._context_get(context, "chat") or self._context_get(nested, "chat")
+        user = (self._context_get(context, "user") or
+                self._context_get(context, "userFull") or
+                self._context_get(nested, "user") or
+                self._context_get(nested, "userFull"))
         chat_full = (self._context_get(context, "chatFull") or
                      self._context_get(context, "chat_full") or
                      self._context_get(nested, "chatFull") or
                      self._context_get(nested, "chat_full"))
         if chat is None and chat_full is not None:
             chat = self._read_object_value(chat_full, "chat")
+        if chat is None:
+            chat = user
 
-        # dialog_id is the canonical exteraGram menu-context field.
         peer_id = None
-        for source in (context, nested):
+        for source in sources:
             if source is None:
                 continue
             for key in ("dialog_id", "dialogId", "chatId", "chat_id",
@@ -363,6 +410,11 @@ class DeepReplyAIPlugin(BasePlugin):
                     break
             if peer_id not in (None, 0):
                 break
+
+        if peer_id in (None, 0) and user is not None:
+            peer_id = self._coerce_peer_id(
+                self._read_object_value(user, "id", "user_id", "userId")
+            )
 
         message = self._context_get(context, "message") or self._context_get(nested, "message")
         if peer_id in (None, 0) and message is not None:
@@ -405,7 +457,7 @@ class DeepReplyAIPlugin(BasePlugin):
             peer_id, chat = self._context_chat(context)
             self.logger.info("DeepReply channel menu clicked; peer_id=%s", peer_id)
             if peer_id in (None, 0):
-                self.set_setting("last_error", "Меню вызвано, но exteraGram не передал ID чата. Ключи: " + ", ".join(map(str, context.keys()))[:120], reload_settings=True)
+                self.set_setting("last_error", "Меню вызвано, но exteraGram не передал ID чата. Ключи: " + ", ".join(map(str, self._normalize_menu_context(context).keys()))[:120], reload_settings=True)
                 self._show_menu_result("Не удалось получить ID канала. Подробности — в журнале плагина.", True)
                 self.logger.warning("DeepReply: channel context has no peer id; context=%s", str(context)[:1000])
                 return
