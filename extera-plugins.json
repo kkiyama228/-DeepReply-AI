@@ -10,7 +10,7 @@
       "name": "DeepReply AI",
       "description": "AI replies with Gemini, Qwen or Groq, allowlists, local history and diagnostics.",
       "author": "kkiyama228",
-      "version": "0.8.3",
+      "version": "0.8.4",
       "icon": "exteraPlugins/1",
       "app_version": ">=12.5.1",
       "sdk_version": ">=1.4.5.0",
@@ -21,7 +21,7 @@
         "tools"
       ],
       "file": "plugins/deepreply_ai/deepreply_ai.plugin",
-      "sha256": "ba34916bbf3a69ca9849eb577cc196db14d8ae15d58aa499c2b14c6354202a8d",
+      "sha256": "08ea3d733a9a150dca1f1f6de52190d652dfa759d0be1c57f1a7c65fc0b12a16",
       "size": 58005,
       "updated_at": "2026-12-22T00:00:00Z"
     }
