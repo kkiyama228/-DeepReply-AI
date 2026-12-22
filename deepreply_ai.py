@@ -19,7 +19,7 @@ __id__ = "deepreply_ai"
 __name__ = "DeepReply AI"
 __description__ = "AI replies with configurable chat and channel allowlists, local history and diagnostics."
 __author__ = "kkiyama228"
-__version__ = "0.4.3"
+__version__ = "0.4.4"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -62,7 +62,7 @@ class DeepReplyAIPlugin(BasePlugin):
             subtext="Работает только для личных чатов",
             priority=6,
         ))
-        self.logger.info("DeepReply AI 0.4.3 loaded")
+        self.logger.info("DeepReply AI 0.4.4 loaded")
         self._watch_auto_publish()
 
     # ---------- Settings dashboard ----------
@@ -157,7 +157,7 @@ class DeepReplyAIPlugin(BasePlugin):
             Text(text="Последний статус: " + str(self.get_setting("last_error", "Ошибок пока не записано"))),
             Text(text="Проверить DeepSeek API", icon="msg_check", on_click=self._test_api),
             Text(text="Проверка доступности API выполняется запросом списка моделей; ключ и переписки в журнал не записываются."),
-            Text(text="Версия плагина: 0.4.3"),
+            Text(text="Версия плагина: 0.4.4"),
         ]
 
     # ---------- Local data ----------
@@ -350,19 +350,51 @@ class DeepReplyAIPlugin(BasePlugin):
         api_key = str(self.get_setting("api_key", "") or "").strip()
         if not api_key:
             self.set_setting("last_api_status", "Сначала добавь API-ключ", reload_settings=True)
+            self._show_menu_result("Сначала добавь API-ключ DeepSeek.", True)
             return
+        self.set_setting("last_api_status", "Проверяю доступность модели " + MODEL + "…", reload_settings=True)
+        self._show_menu_result("Проверяю ключ и генерацию ответа…")
+        # Network calls must not block the Android settings screen.
+        run_on_queue(lambda: self._perform_api_test(api_key), GLOBAL_QUEUE)
+
+    def _perform_api_test(self, api_key):
         try:
-            response = requests.get(
-                "https://api.deepseek.com/models",
-                headers={"Authorization": "Bearer " + api_key},
-                timeout=(8, 15),
+            response = requests.post(
+                API_URL,
+                headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+                json={
+                    "model": MODEL,
+                    "messages": [{"role": "user", "content": "Ответь одним словом: OK"}],
+                    "stream": False,
+                    "max_tokens": 16,
+                    "thinking": {"type": "disabled"},
+                },
+                timeout=(8, 25),
             )
             response.raise_for_status()
-            self.set_setting("last_api_status", "Подключение успешно • HTTP " + str(response.status_code), reload_settings=True)
-            self.logger.info("DeepReply: API connection check succeeded")
+            payload = response.json()
+            answer = str(payload["choices"][0]["message"].get("content") or "").strip()
+            if not answer:
+                raise RuntimeError("API вернул пустой ответ")
+            status = "Генерация работает • " + MODEL + " • HTTP " + str(response.status_code)
+            self.set_setting("last_api_status", status, reload_settings=True)
+            self.logger.info("DeepReply: live model test succeeded")
+            self._show_menu_result("DeepSeek отвечает. " + MODEL)
         except Exception as exc:
-            self.set_setting("last_api_status", "Ошибка API: " + str(exc)[:160], reload_settings=True)
-            self.logger.exception("DeepReply: API connection check failed")
+            detail = str(exc)
+            response = getattr(exc, "response", None)
+            if response is not None:
+                try:
+                    body = response.json()
+                    detail = str(body.get("error", {}).get("message") or ("HTTP " + str(response.status_code)))
+                except Exception:
+                    detail = "HTTP " + str(response.status_code)
+            if "Bearer " in detail:
+                detail = "Ошибка запроса; подробности скрыты"
+            status = "Ошибка проверки: " + detail[:180]
+            self.set_setting("last_api_status", status, reload_settings=True)
+            self.logger.exception("DeepReply: live model test failed")
+            self._show_menu_result("Проверка DeepSeek не прошла: " + detail[:120], True)
 
     def _extract_private_peer(self, message):
         peer = getattr(message, "peer_id", None)
